@@ -40,7 +40,7 @@ class FakeClient:
 
 def _manager(factory, store=None):
     return KotakTokenManager(
-        "consumer", "+919999999999", "ABCD1234", "123456", "BASE32SECRET",
+        "consumer", "+919999999999", "ABCD1234", "123456", "JBSWY3DPEHPK3PXP",
         store=store, client_factory=factory,
     )
 
