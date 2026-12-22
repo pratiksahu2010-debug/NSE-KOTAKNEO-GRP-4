@@ -738,10 +738,11 @@ async def _scan(cfg, db):
             update_runtime(state="waiting_for_session", lease_active=True,
                            feed_connected=feed.connected.is_set(),
                            last_heartbeat_at=datetime.now(IST).isoformat())
-            refreshed = await asyncio.to_thread(db.get_kotak_access_token)
-            if not refreshed:
-                refreshed = await asyncio.to_thread(token_manager.ensure_token)
-            if refreshed != token:
+            stored_token = await asyncio.to_thread(db.get_kotak_access_token)
+            refreshed = await asyncio.to_thread(
+                token_manager.ensure_token, force_refresh=not bool(stored_token)
+            )
+            if refreshed != token or (stored_token and stored_token != token):
                 # Feed and history clients still hold the old session: rebuild them.
                 return "token_changed"
             metrics = feed.metrics()
@@ -911,11 +912,12 @@ async def _scan(cfg, db):
 
             if now_mono - last_token_check >= 20:
                 last_token_check = now_mono
-                refreshed = await asyncio.to_thread(db.get_kotak_access_token)
-                if not refreshed:
-                    refreshed = await asyncio.to_thread(token_manager.ensure_token)
-                if refreshed != token:
-                    log.info("New Kotak token detected; cleanly reconnecting scanner without restarting Gunicorn")
+                stored_token = await asyncio.to_thread(db.get_kotak_access_token)
+                refreshed = await asyncio.to_thread(
+                    token_manager.ensure_token, force_refresh=not bool(stored_token)
+                )
+                if refreshed != token or (stored_token and stored_token != token):
+                    log.info("Kotak session refreshed or rotated; cleanly restarting scanner with the new authenticated client")
                     return "token_changed"
 
             try:
