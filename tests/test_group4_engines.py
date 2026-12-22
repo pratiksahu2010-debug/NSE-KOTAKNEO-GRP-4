@@ -1,0 +1,366 @@
+from dataclasses import asdict
+
+import pandas as pd
+import pytest
+
+from bot.scoring import minimum_engine_score
+from bot.group4_engines import (
+    BreakoutRetestContinuation,
+    FailedBreakoutTrap,
+    Group4Setup,
+    _grade,
+    _fresh_breakout,
+    _tod_rvol,
+)
+
+
+def market_frame(days=4):
+    rows = []
+    stamps = []
+    for day in pd.date_range("2026-11-02", periods=days, freq="B", tz="Asia/Kolkata"):
+        for slot in range(75):
+            stamp = day + pd.Timedelta(hours=9, minutes=15 + slot * 5)
+            stamps.append(stamp)
+            rows.append({
+                "open": 100.0, "high": 100.5, "low": 99.5, "close": 100.0,
+                "volume": 100.0, "atr14": 1.0, "ema9": 100.0, "ema21": 99.9,
+                "vwap": 99.9, "adx14": 24.0, "plus_di": 25.0, "minus_di": 10.0,
+            })
+    frame = pd.DataFrame(rows, index=pd.DatetimeIndex(stamps))
+    frame.index.name = "time"
+    return frame
+
+
+def test_tod_rvol_uses_prior_sessions_only():
+    frame = market_frame()
+    frame.iloc[-1, frame.columns.get_loc("volume")] = 250.0
+    assert _tod_rvol(frame) == pytest.approx(2.5)
+
+
+def test_tod_rvol_fails_closed_without_two_prior_sessions():
+    frame = market_frame(days=2)
+    assert _tod_rvol(frame) is None
+
+
+def test_tod_rvol_works_with_two_prior_sessions():
+    frame = market_frame(days=3)
+    frame.iloc[-1, frame.columns.get_loc("volume")] = 250.0
+    assert _tod_rvol(frame) == pytest.approx(2.5)
+
+
+def test_engine_4a_confirms_retest_then_separate_continuation():
+    frame = market_frame()
+    frame.iloc[-2, frame.columns.get_loc("volume")] = 80.0
+    frame.iloc[-1, frame.columns.get_loc("volume")] = 200.0
+    frame.iloc[-1, frame.columns.get_loc("open")] = 101.2
+    frame.iloc[-1, frame.columns.get_loc("high")] = 102.4
+    frame.iloc[-1, frame.columns.get_loc("low")] = 101.0
+    frame.iloc[-1, frame.columns.get_loc("close")] = 102.0
+    frame.iloc[-1, frame.columns.get_loc("ema9")] = 101.7
+    frame.iloc[-1, frame.columns.get_loc("ema21")] = 101.4
+    frame.iloc[-1, frame.columns.get_loc("vwap")] = 101.0
+    frame.iloc[-1, frame.columns.get_loc("plus_di")] = 30.0
+    frame.iloc[-1, frame.columns.get_loc("minus_di")] = 10.0
+    frame.iloc[-1, frame.columns.get_loc("adx14")] = 25.0
+    frame.iloc[-2, frame.columns.get_loc("adx14")] = 24.0
+
+    engine = BreakoutRetestContinuation(max_setup_bars=8, max_extension_atr=1.0)
+    setup = Group4Setup(
+        symbol="TEST", direction="LONG", level_name="PDH", level=100.5,
+        breakout_at=str(frame.index[-3]), breakout_extreme=100.2,
+        status="WAIT_CONTINUATION", retest_at=str(frame.index[-2]),
+        retest_extreme=101.0, retest_trigger=101.5,
+        breakout_rvol=1.5, retest_rvol=0.8, event_id="event-4a",
+    )
+    engine.active[("TEST", "PDH", "LONG")] = setup
+    signal = engine.evaluate("TEST", frame, {"PDH": 100.5, "PDL": 90.0, "PWH": 110.0})
+    assert signal is not None
+    assert signal["engine"] == "4A"
+    assert signal["direction"] == "LONG"
+    assert signal["event_id"] == "event-4a"
+    assert signal["stop"] < signal["entry"] < signal["t1"] < signal["t2"] < signal["t3"]
+    assert signal["score"] >= 65
+    assert signal["grade_policy"] in {"B", "A", "A+"}
+    cooldown = engine.active[("TEST", "PDH", "LONG")]
+    assert cooldown.status == "COOLDOWN"
+    assert cooldown.cooldown_remaining == 3
+
+
+
+
+def test_engine_4a_arms_only_on_fresh_breakout_close():
+    frame = market_frame()
+    frame.iloc[-1, frame.columns.get_loc("volume")] = 250.0
+    frame.iloc[-1, frame.columns.get_loc("open")] = 100.4
+    frame.iloc[-1, frame.columns.get_loc("high")] = 101.2
+    frame.iloc[-1, frame.columns.get_loc("low")] = 100.3
+    frame.iloc[-1, frame.columns.get_loc("close")] = 101.0
+    engine = BreakoutRetestContinuation(max_setup_bars=8, max_extension_atr=1.0)
+    assert engine.evaluate("TEST", frame, {"PDH": 100.5}) is None
+    setups = engine.export_symbol_state("TEST")
+    assert len(setups) == 1
+    assert setups[0]["level_name"] == "PDH"
+    assert setups[0]["breakout_extreme"] == 101.2
+    engine.evaluate("TEST", frame, {"PDH": 100.5})
+    assert len(engine.export_symbol_state("TEST")) == 1
+
+    already_beyond = frame.copy()
+    already_beyond.iloc[-2, already_beyond.columns.get_loc("close")] = 100.8
+    engine2 = BreakoutRetestContinuation(max_setup_bars=8, max_extension_atr=1.0)
+    engine2.evaluate("TEST", already_beyond, {"PDH": 100.5})
+    assert engine2.export_symbol_state("TEST") == []
+
+
+
+def test_engine_4a_records_controlled_retest_once_per_completed_candle():
+    frame = market_frame()
+    frame.iloc[-1, frame.columns.get_loc("volume")] = 80.0
+    frame.iloc[-1, frame.columns.get_loc("open")] = 100.7
+    frame.iloc[-1, frame.columns.get_loc("high")] = 101.0
+    frame.iloc[-1, frame.columns.get_loc("low")] = 100.4
+    frame.iloc[-1, frame.columns.get_loc("close")] = 100.6
+
+    engine = BreakoutRetestContinuation(max_setup_bars=8, max_extension_atr=1.0)
+    setup = Group4Setup(
+        symbol="TEST", direction="LONG", level_name="PDH", level=100.5,
+        breakout_at=str(frame.index[-3]), breakout_extreme=101.5,
+        status="WAIT_RETEST", breakout_rvol=1.5, event_id="retest-event",
+    )
+    engine.active[("TEST", "PDH", "LONG")] = setup
+    assert engine.evaluate("TEST", frame, {"PDH": 100.5}) is None
+    assert setup.status == "WAIT_CONTINUATION"
+    assert setup.retest_extreme == 100.4
+    assert setup.retest_trigger == 101.0
+    assert setup.retest_rvol == pytest.approx(0.8)
+    age = setup.age
+    engine.evaluate("TEST", frame, {"PDH": 100.5})
+    assert setup.age == age
+    assert setup.status == "WAIT_CONTINUATION"
+
+
+
+def test_engine_4b_requires_close_back_through_and_separate_follow_through():
+    frame = market_frame()
+    # Failure candle is the penultimate 5m bar; follow-through is the last bar.
+    failure = frame.iloc[:-1].copy()
+    failure.iloc[-1, failure.columns.get_loc("volume")] = 250.0
+    failure.iloc[-1, failure.columns.get_loc("open")] = 100.1
+    failure.iloc[-1, failure.columns.get_loc("high")] = 100.2
+    failure.iloc[-1, failure.columns.get_loc("low")] = 99.6
+    failure.iloc[-1, failure.columns.get_loc("close")] = 99.8
+
+    frame.iloc[-1, frame.columns.get_loc("volume")] = 250.0
+    frame.iloc[-1, frame.columns.get_loc("open")] = 99.7
+    frame.iloc[-1, frame.columns.get_loc("high")] = 99.9
+    frame.iloc[-1, frame.columns.get_loc("low")] = 99.0
+    frame.iloc[-1, frame.columns.get_loc("close")] = 99.2
+    frame.iloc[-1, frame.columns.get_loc("ema9")] = 99.6
+    frame.iloc[-1, frame.columns.get_loc("ema21")] = 99.8
+    frame.iloc[-1, frame.columns.get_loc("vwap")] = 100.0
+    frame.iloc[-1, frame.columns.get_loc("plus_di")] = 10.0
+    frame.iloc[-1, frame.columns.get_loc("minus_di")] = 30.0
+    frame.iloc[-1, frame.columns.get_loc("adx14")] = 25.0
+    frame.iloc[-2, frame.columns.get_loc("adx14")] = 24.0
+
+    engine = FailedBreakoutTrap(max_setup_bars=8, max_extension_atr=1.0)
+    setup = Group4Setup(
+        symbol="TEST", direction="LONG", level_name="PDH", level=100.0,
+        breakout_at=str(frame.index[-3]), breakout_extreme=101.0,
+        status="WAIT_FAILURE", failure_extreme=0.0,
+        breakout_rvol=1.5, event_id="event-4b",
+    )
+    engine.active[("TEST", "PDH", "LONG")] = setup
+    levels = {"PDH": 100.0, "PDL": 90.0, "PWL": 85.0}
+
+    assert engine.evaluate("TEST", failure, levels) is None
+    assert setup.status == "WAIT_FOLLOW"
+    assert setup.failure_extreme == 100.2
+    signal = engine.evaluate("TEST", frame, levels)
+    assert signal is not None
+    assert signal["engine"] == "4B"
+    assert signal["direction"] == "SHORT"
+    assert signal["event_id"] == "event-4b"
+    assert signal["stop"] > signal["entry"] > signal["t1"] > signal["t2"] > signal["t3"]
+
+
+def test_engine_4b_rejects_repeated_acceptance_outside_level():
+    frame = market_frame()
+    frame.iloc[-1, frame.columns.get_loc("volume")] = 150.0
+    frame.iloc[-1, frame.columns.get_loc("open")] = 101.2
+    frame.iloc[-1, frame.columns.get_loc("high")] = 101.8
+    frame.iloc[-1, frame.columns.get_loc("low")] = 101.0
+    frame.iloc[-1, frame.columns.get_loc("close")] = 101.5
+    engine = FailedBreakoutTrap(max_setup_bars=8)
+    setup = Group4Setup(
+        symbol="TEST", direction="LONG", level_name="PDH", level=100.0,
+        breakout_at=str(frame.index[-3]), breakout_extreme=101.0,
+        status="WAIT_FAILURE", event_id="accepted-event",
+    )
+    engine.active[("TEST", "PDH", "LONG")] = setup
+    engine.evaluate("TEST", frame, {"PDH": 100.0})
+    assert setup.acceptance_bars == 1
+    engine.evaluate("TEST", frame, {"PDH": 100.0})
+    assert setup.acceptance_bars == 1  # duplicate delivery of same completed candle
+    next_bar = frame.iloc[[-1]].copy()
+    next_bar.index = pd.DatetimeIndex([frame.index[-1] + pd.Timedelta(minutes=5)])
+    next_bar.loc[next_bar.index[0], "close"] = 101.6
+    next_bar.loc[next_bar.index[0], "open"] = 101.2
+    next_bar.loc[next_bar.index[0], "high"] = 101.8
+    next_bar.loc[next_bar.index[0], "low"] = 101.0
+    next_frame = pd.concat([frame, next_bar])
+    engine.evaluate("TEST", next_frame, {"PDH": 100.0})
+    assert ("TEST", "PDH", "LONG") not in engine.active
+
+
+def test_restore_rejects_expired_or_malformed_state():
+    frame = market_frame()
+    engine = BreakoutRetestContinuation(max_setup_bars=3)
+    row = asdict(Group4Setup(
+        symbol="TEST", direction="LONG", level_name="PDH", level=100.0,
+        breakout_at=str(frame.index[0]), breakout_extreme=99.0,
+        status="WAIT_RETEST", event_id="old",
+    ))
+    assert engine.restore_symbol_state("TEST", frame, [row]) == 0
+
+
+
+
+def test_group4_cooldown_is_persistable_and_counts_only_new_candles():
+    frame = market_frame()
+    engine = BreakoutRetestContinuation(max_setup_bars=8, cooldown_bars=2)
+    setup = Group4Setup(
+        symbol="TEST", direction="LONG", level_name="PDH", level=100.0,
+        breakout_at=str(frame.index[-3]), breakout_extreme=101.0,
+        status="COOLDOWN", cooldown_remaining=2, event_id="cooldown-event",
+        last_evaluated_at=str(frame.index[-2]),
+    )
+    engine.active[("TEST", "PDH", "LONG")] = setup
+    engine.evaluate("TEST", frame, {"PDH": 100.0})
+    assert setup.cooldown_remaining == 1
+    engine.evaluate("TEST", frame, {"PDH": 100.0})
+    assert setup.cooldown_remaining == 1  # duplicate candle does not consume cooldown
+
+    next_bar = frame.iloc[[-1]].copy()
+    next_bar.index = pd.DatetimeIndex([frame.index[-1] + pd.Timedelta(minutes=5)])
+    next_frame = pd.concat([frame, next_bar])
+    engine.evaluate("TEST", next_frame, {"PDH": 100.0})
+    assert engine.export_symbol_state("TEST") == []
+
+
+
+def test_restore_accepts_valid_state_and_preserves_same_bar_idempotency():
+    frame = market_frame()
+    setup = Group4Setup(
+        symbol="TEST", direction="LONG", level_name="PDH", level=100.0,
+        breakout_at=str(frame.index[-2]), breakout_extreme=101.0,
+        status="WAIT_RETEST", event_id="valid-event",
+        last_evaluated_at=str(frame.index[-1]),
+    )
+    engine = BreakoutRetestContinuation(max_setup_bars=8)
+    assert engine.restore_symbol_state("TEST", frame, [asdict(setup)]) == 1
+    restored = engine.active[("TEST", "PDH", "LONG")]
+    assert restored.age == 1
+    engine.evaluate("TEST", frame, {"PDH": 100.0})
+    assert restored.age == 1
+
+
+def test_restore_rejects_continuation_state_without_its_retest_timestamp():
+    frame = market_frame()
+    setup = Group4Setup(
+        symbol="TEST", direction="LONG", level_name="PDH", level=100.0,
+        breakout_at=str(frame.index[-3]), breakout_extreme=101.0,
+        status="WAIT_CONTINUATION", retest_at="",
+        failure_at=str(frame.index[-1]), retest_extreme=100.0,
+        retest_trigger=101.0, event_id="bad-state",
+    )
+    engine = BreakoutRetestContinuation(max_setup_bars=8)
+    assert engine.restore_symbol_state("TEST", frame, [asdict(setup)]) == 0
+
+
+
+@pytest.mark.parametrize(
+    ("score", "pipeline", "policy"),
+    [(64, "REJECT", "B"), (65, "CONFIRMED", "B"),
+     (79, "CONFIRMED", "B"), (80, "CONFIRMED", "A"),
+     (90, "HIGH_PRIORITY", "A+")],
+)
+def test_group4_grade_bands(score, pipeline, policy):
+    assert _grade(score) == (pipeline, policy)
+
+
+def test_group4_floor_honors_higher_configured_threshold():
+    assert minimum_engine_score('4A', 50) == 65
+    assert minimum_engine_score('4B', 75) == 75
+
+
+def test_breakout_requires_a_fresh_close_across_the_level():
+    assert _fresh_breakout(101.0, 100.0, 100.5, "LONG", 1.0)
+    assert not _fresh_breakout(101.2, 101.0, 100.5, "LONG", 1.0)
+    assert _fresh_breakout(99.0, 100.0, 99.5, "SHORT", 1.0)
+    assert not _fresh_breakout(99.0, 99.0, 99.5, "SHORT", 1.0)
+
+
+def test_candidate_level_aliases_are_deduplicated_and_candidate_bar_is_excluded():
+    frame = market_frame()
+    frame.iloc[-1, frame.columns.get_loc("high")] = 150.0
+    engine = BreakoutRetestContinuation(max_extension_atr=1.0)
+    rows = engine._candidate_levels(frame, {"PDH": 100.5, "PWH": 100.51})
+    assert len([row for row in rows if row[2] == "LONG"]) == 1
+    assert all(row[1] < 150.0 for row in rows)
+
+
+def test_engine_4a_rejects_wrong_side_stop():
+    frame = market_frame()
+    frame.iloc[-1, frame.columns.get_loc("volume")] = 200.0
+    frame.iloc[-1, frame.columns.get_loc("open")] = 101.2
+    frame.iloc[-1, frame.columns.get_loc("high")] = 102.4
+    frame.iloc[-1, frame.columns.get_loc("low")] = 101.0
+    frame.iloc[-1, frame.columns.get_loc("close")] = 102.0
+    frame.iloc[-1, frame.columns.get_loc("ema9")] = 101.7
+    frame.iloc[-1, frame.columns.get_loc("ema21")] = 101.4
+    frame.iloc[-1, frame.columns.get_loc("vwap")] = 101.0
+    frame.iloc[-1, frame.columns.get_loc("plus_di")] = 30.0
+    frame.iloc[-1, frame.columns.get_loc("minus_di")] = 10.0
+    frame.iloc[-1, frame.columns.get_loc("adx14")] = 25.0
+    frame.iloc[-2, frame.columns.get_loc("adx14")] = 24.0
+    engine = BreakoutRetestContinuation(max_setup_bars=8, max_extension_atr=1.0)
+    setup = Group4Setup(
+        symbol="TEST", direction="LONG", level_name="PDH", level=100.5,
+        breakout_at=str(frame.index[-3]), breakout_extreme=100.2,
+        status="WAIT_CONTINUATION", retest_at=str(frame.index[-2]),
+        retest_extreme=103.0, retest_trigger=101.5,
+        breakout_rvol=1.5, retest_rvol=0.8, event_id="bad-stop",
+    )
+    engine.active[("TEST", "PDH", "LONG")] = setup
+    assert engine.evaluate("TEST", frame, {"PDH": 100.5}) is None
+    assert engine.last_reasons.get("invalid_stop") == 1
+
+
+def test_structure_cap_cannot_invert_t3_below_t2():
+    frame = market_frame()
+    frame.iloc[-2, frame.columns.get_loc("volume")] = 80.0
+    frame.iloc[-1, frame.columns.get_loc("volume")] = 200.0
+    frame.iloc[-1, frame.columns.get_loc("open")] = 101.2
+    frame.iloc[-1, frame.columns.get_loc("high")] = 102.4
+    frame.iloc[-1, frame.columns.get_loc("low")] = 101.0
+    frame.iloc[-1, frame.columns.get_loc("close")] = 102.0
+    frame.iloc[-1, frame.columns.get_loc("ema9")] = 101.7
+    frame.iloc[-1, frame.columns.get_loc("ema21")] = 101.4
+    frame.iloc[-1, frame.columns.get_loc("vwap")] = 101.0
+    frame.iloc[-1, frame.columns.get_loc("plus_di")] = 30.0
+    frame.iloc[-1, frame.columns.get_loc("minus_di")] = 10.0
+    frame.iloc[-1, frame.columns.get_loc("adx14")] = 25.0
+    frame.iloc[-2, frame.columns.get_loc("adx14")] = 24.0
+    engine = BreakoutRetestContinuation(max_setup_bars=8, max_extension_atr=1.0)
+    setup = Group4Setup(
+        symbol="TEST", direction="LONG", level_name="PDH", level=100.5,
+        breakout_at=str(frame.index[-3]), breakout_extreme=100.2,
+        status="WAIT_CONTINUATION", retest_at=str(frame.index[-2]),
+        retest_extreme=101.85, retest_trigger=101.5,
+        breakout_rvol=1.5, retest_rvol=0.8, event_id="bad-target",
+    )
+    engine.active[("TEST", "PDH", "LONG")] = setup
+    signal = engine.evaluate("TEST", frame, {"PDH": 100.5, "PWH": 102.44})
+    assert signal is None
+    # The earlier structural-room blocker correctly rejects this before target construction.
+    assert engine.last_reasons.get("insufficient_target_room") == 1
