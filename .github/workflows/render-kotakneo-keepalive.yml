@@ -1,0 +1,64 @@
+name: Kotak Neo Render market-hours keepalive
+
+on:
+  schedule:
+    # GitHub cron is UTC. The job gates requests to 09:00–15:35 Asia/Kolkata.
+    - cron: "*/5 3-10 * * 1-5"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Keep this workflow independent from other bots' keepalive jobs.
+concurrency:
+  group: kotakneo-render-market-hours-keepalive
+  cancel-in-progress: false
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - name: Check NSE weekday and market-hours window
+        id: market
+        shell: bash
+        run: |
+          python - <<'PY' >> "$GITHUB_OUTPUT"
+          from datetime import datetime, time
+          from zoneinfo import ZoneInfo
+
+          now = datetime.now(ZoneInfo("Asia/Kolkata"))
+          allowed = now.weekday() < 5 and time(9, 0) <= now.time() <= time(15, 35)
+          print(f"allowed={'true' if allowed else 'false'}")
+          print(f"local_time={now.isoformat()}")
+          PY
+
+      - name: Wake Kotak Neo scanner and verify ping response
+        if: steps.market.outputs.allowed == 'true'
+        env:
+          BOT_URL: https://nse-kotakneo-grp-4.onrender.com
+        shell: bash
+        run: |
+          set -u
+          attempt=1
+          max_attempts=5
+          while [ "${attempt}" -le "${max_attempts}" ]; do
+            code="$(curl --silent --show-error --connect-timeout 8 --max-time 20 \
+              --output /dev/null --write-out '%{http_code}' \
+              "${BOT_URL}/ping" 2>/dev/null || true)"
+            if [ "${code}" = "204" ]; then
+              echo "Kotak Neo Render /ping returned 204 on attempt ${attempt}"
+              exit 0
+            fi
+            echo "Kotak Neo /ping attempt ${attempt}/${max_attempts} returned HTTP ${code:-no-response}; retrying" >&2
+            if [ "${attempt}" -lt "${max_attempts}" ]; then
+              sleep 10
+            fi
+            attempt=$((attempt + 1))
+          done
+          echo "Kotak Neo Render /ping did not return HTTP 204 after ${max_attempts} attempts" >&2
+          exit 1
+
+      - name: Skip outside market hours
+        if: steps.market.outputs.allowed != 'true'
+        run: echo "Skipped outside the NSE weekday 09:00–15:35 Asia/Kolkata window."
