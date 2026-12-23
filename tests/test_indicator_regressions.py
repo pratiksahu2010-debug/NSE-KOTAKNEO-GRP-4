@@ -88,6 +88,7 @@ def test_short_horizon_indicators_are_causal_and_expansion_flags_are_boolean():
     assert np.isfinite(float(result["bb_width_percentile_100"].iloc[-1]))
     assert isinstance(result["atr14_expanding"].iloc[-1], (bool, np.bool_))
     assert isinstance(result["bb_width_expanding"].iloc[-1], (bool, np.bool_))
+    assert isinstance(result["bb_squeeze_release"].iloc[-1], (bool, np.bool_))
     assert 0.0 <= float(result["candle_body_pct"].iloc[-1]) <= 1.0
     assert 0.0 <= float(result["close_position"].iloc[-1]) <= 1.0
 
