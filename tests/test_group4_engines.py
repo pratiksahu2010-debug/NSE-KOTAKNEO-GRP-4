@@ -27,6 +27,7 @@ def market_frame(days=4):
                 "vwap": 99.9, "adx14": 24.0, "plus_di": 25.0, "minus_di": 10.0,
                 "ema50": 99.8, "rsi14": 58.0, "macd_hist": 0.10,
                 "atr14_expanding": True, "bb_width_expanding": True,
+                "bb_squeeze_release": True,
                 "bb_width_percentile_100": 65.0, "candle_body_pct": 0.60,
                 "close_position": 0.80,
             })
