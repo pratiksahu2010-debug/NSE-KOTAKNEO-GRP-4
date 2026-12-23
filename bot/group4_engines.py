@@ -248,7 +248,10 @@ class _Group4Base:
         adx_points = 6 if float(c.adx14) >= 18 and adx_rising else 4 if float(c.adx14) >= 14 else 0
         atr_expanding = bool(getattr(c, "atr14_expanding", False))
         bb_expanding = bool(getattr(c, "bb_width_expanding", False))
-        volatility_expansion = 4 if atr_expanding or bb_expanding else 0
+        bb_squeeze_release = bool(getattr(c, "bb_squeeze_release", False))
+        volatility_expansion = (4 if bb_squeeze_release else
+                                3 if atr_expanding and bb_expanding else
+                                2 if atr_expanding or bb_expanding else 0)
         regime = adx_points + volatility_expansion
 
         body_pct = getattr(c, "candle_body_pct", float("nan"))
