@@ -47,7 +47,7 @@ def test_tod_rvol_fails_closed_without_two_prior_sessions():
     assert _tod_rvol(frame) is None
 
 
-def test_tod_rvol_works_with_two_prior_sessions():
+def test_tod_rvol_requires_five_prior_sessions():
     frame = market_frame(days=6)
     frame.iloc[-1, frame.columns.get_loc("volume")] = 250.0
     assert _tod_rvol(frame) == pytest.approx(2.5)
@@ -443,3 +443,22 @@ def test_completed_15m_bias_uses_only_full_three_bar_buckets():
     # An incomplete final 15m bucket must not be incorporated.
     truncated = frame.iloc[:-1].copy()
     assert _higher_timeframe_bias(truncated) == "NEUTRAL"
+
+
+
+def test_completed_15m_bias_detects_direction_without_partial_bucket():
+    from bot.group4_engines import _higher_timeframe_bias
+    frame = market_frame()
+    rising = np.linspace(100.0, 115.0, len(frame))
+    frame.loc[:, "close"] = rising
+    frame.loc[:, "open"] = rising - 0.1
+    frame.loc[:, "high"] = rising + 0.2
+    frame.loc[:, "low"] = rising - 0.2
+    assert _higher_timeframe_bias(frame) == "LONG"
+
+    falling = np.linspace(115.0, 100.0, len(frame))
+    frame.loc[:, "close"] = falling
+    frame.loc[:, "open"] = falling + 0.1
+    frame.loc[:, "high"] = falling + 0.2
+    frame.loc[:, "low"] = falling - 0.2
+    assert _higher_timeframe_bias(frame) == "SHORT"
