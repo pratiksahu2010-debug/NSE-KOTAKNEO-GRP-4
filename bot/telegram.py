@@ -54,7 +54,15 @@ class Telegram:
                 f"Underlying T1/T2/T3: {plan['t1']:.2f} / {plan['t2']:.2f} / {plan['t3']:.2f}",
                 f"Underlying risk: {plan['risk']:.2f}",
             ])
-        lines.extend([f"Time: {signal['time']}", "Signal only. No orders are placed."])
+        if signal.get("holding_window_minutes"):
+            lines.extend([
+                f"Holding objective: {signal['holding_window_minutes']} minutes",
+                f"Review after: {int(signal.get('review_after_minutes', 30))} minutes",
+                f"Time stop: {int(signal.get('time_stop_minutes', 60))} minutes from your actual fill",
+                "Exit earlier if the underlying stop or setup structure fails.",
+                "After T1, reassess continuation and risk; targets are not guaranteed.",
+            ])
+        lines.extend([f"Time: {signal['time']}", "Signal only. No orders are placed; no position is monitored."])
         try:
             response = self.session.post(
                 f"https://api.telegram.org/bot{self.token}/sendMessage",
