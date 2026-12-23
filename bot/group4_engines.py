@@ -255,7 +255,9 @@ class _Group4Base:
         ema_stack = ((c.ema9 > c.ema21 > ema50 and c.close > ema50) if bull else
                      (c.ema9 < c.ema21 < ema50 and c.close < ema50)) if _finite(ema50) else (
                      (c.ema9 > c.ema21) if bull else (c.ema9 < c.ema21))
-        trend = (15 if ema_stack and di_ok and (vwap_ok or is_index)
+        # Index feeds do not provide a trustworthy spot VWAP; do not award
+        # full trend confirmation as though VWAP had aligned.
+        trend = (15 if ema_stack and di_ok and vwap_ok
                  else 10 if ema_stack and di_ok else 6 if (ema_stack or vwap_ok or di_ok) else 0)
 
         rsi_now, rsi_prev = getattr(c, "rsi14", float("nan")), getattr(p, "rsi14", float("nan"))
