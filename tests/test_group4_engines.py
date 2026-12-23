@@ -14,7 +14,7 @@ from bot.group4_engines import (
 )
 
 
-def market_frame(days=4):
+def market_frame(days=6):
     rows = []
     stamps = []
     for day in pd.date_range("2026-11-02", periods=days, freq="B", tz="Asia/Kolkata"):
@@ -48,7 +48,7 @@ def test_tod_rvol_fails_closed_without_two_prior_sessions():
 
 
 def test_tod_rvol_works_with_two_prior_sessions():
-    frame = market_frame(days=3)
+    frame = market_frame(days=6)
     frame.iloc[-1, frame.columns.get_loc("volume")] = 250.0
     assert _tod_rvol(frame) == pytest.approx(2.5)
 
@@ -379,7 +379,7 @@ def test_structure_cap_cannot_invert_t3_below_t2():
     signal = engine.evaluate("TEST", frame, {"PDH": 100.5, "PWH": 102.44})
     assert signal is None
     # The earlier structural-room blocker correctly rejects this before target construction.
-    assert engine.last_reasons.get("insufficient_target_room") == 1
+    assert engine.last_reasons.get("insufficient_or_unknown_target_room") == 1
 
 
 
@@ -410,3 +410,36 @@ def test_group4_score_rewards_directional_rsi_macd_and_expansion():
     )
     assert parts_opposed["momentum_confirmation"] == 0
     assert score_aligned > score_opposed
+
+
+
+def test_index_has_no_synthetic_rvol_or_volume_score():
+    from bot.group4_engines import _participation
+    frame = market_frame()
+    assert _participation("NIFTY-INDEX", frame) is None
+    engine = BreakoutRetestContinuation()
+    score, parts, _, _ = engine._common_score(
+        frame, "LONG", 24, 99.0, None, {"PWH": 120.0}, is_index=True
+    )
+    assert parts["participation"] == 0
+    assert parts["timing_data"] == 5
+
+
+def test_missing_target_structure_is_not_treated_as_clear_room():
+    frame = market_frame()
+    engine = BreakoutRetestContinuation()
+    _, _, room_clear, blockers = engine._common_score(
+        frame, "LONG", 24, 99.0, 1.8, {"PDL": 90.0}
+    )
+    assert room_clear is False
+    assert "insufficient_or_unknown_target_room" in blockers
+
+
+def test_completed_15m_bias_uses_only_full_three_bar_buckets():
+    from bot.group4_engines import _higher_timeframe_bias
+    frame = market_frame()
+    bias = _higher_timeframe_bias(frame)
+    assert bias == "NEUTRAL"
+    # An incomplete final 15m bucket must not be incorporated.
+    truncated = frame.iloc[:-1].copy()
+    assert _higher_timeframe_bias(truncated) == "NEUTRAL"
