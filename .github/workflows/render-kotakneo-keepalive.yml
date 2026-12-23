@@ -70,24 +70,7 @@ jobs:
           while [ "${attempt}" -le "${max_attempts}" ]; do
             report="$(curl --silent --show-error --connect-timeout 5 --max-time 10 \
               "${BOT_URL}/health" 2>/dev/null || true)"
-            state="$(printf '%s' "${report}" | python -c '
-          import json, sys
-          try:
-              r = json.load(sys.stdin)
-              market = r.get("market", {}).get("session_state")
-              stage = r.get("scanner", {}).get("startup_stage")
-              if market == "nse_holiday":
-                  print("NSE_HOLIDAY")
-              elif stage in {"universe_build", "websocket_start", "historical_backfill",
-                             "feed_validation", "strategy_running"}:
-                  print("KOTAK_AUTHENTICATED:" + str(stage))
-              elif stage in {"backoff", "rate_limited"}:
-                  print("AUTH_RETRY:" + str(stage))
-              else:
-                  print("WAIT:" + str(stage or "not_started"))
-          except Exception:
-              print("WAIT:health_unavailable")
-          ' 2>/dev/null || true)"
+            state="$(printf '%s' "${report}" | python -c 'import json,sys; r=json.load(sys.stdin); market=r.get("market",{}).get("session_state"); stage=r.get("scanner",{}).get("startup_stage"); print("NSE_HOLIDAY" if market=="nse_holiday" else ("KOTAK_AUTHENTICATED:"+str(stage) if stage in {"universe_build","websocket_start","historical_backfill","feed_validation","strategy_running"} else ("AUTH_RETRY:"+str(stage) if stage in {"backoff","rate_limited"} else "WAIT:"+str(stage or "not_started"))))' 2>/dev/null || true)"
             case "${state}" in
               KOTAK_AUTHENTICATED:*)
                 echo "Kotak Neo authentication passed; scanner startup stage=${state#*:}"
