@@ -74,5 +74,7 @@ def test_opening_candle_kept_only_when_heard_from_the_start():
     assert late.update("X", at(20, 1), 101, 20) is None
 
 
-def test_index_participation_is_neutral():
-    assert _participation("NSE:NIFTY50-INDEX", None) == 1.0
+def test_cash_index_has_no_synthetic_participation_or_rvol():
+    # Cash indices have no directly traded spot volume. Treat RVOL as
+    # unavailable rather than manufacturing a neutral 1.0 participation value.
+    assert _participation("NSE:NIFTY50-INDEX", None) is None
