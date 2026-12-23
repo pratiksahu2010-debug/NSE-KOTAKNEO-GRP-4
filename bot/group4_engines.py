@@ -8,6 +8,7 @@ import math
 import pandas as pd
 
 from .structure import confirmed_pivots
+from .indicators import add_indicators
 
 
 def _finite(*values):
@@ -17,7 +18,7 @@ def _finite(*values):
         return False
 
 
-def _tod_rvol(df, index=-1, min_sessions=2):
+def _tod_rvol(df, index=-1, min_sessions=5):
     """Compare a bar only with the same 5-minute clock slot on prior sessions."""
     if not isinstance(df.index, pd.DatetimeIndex):
         return None
@@ -37,8 +38,12 @@ def _tod_rvol(df, index=-1, min_sessions=2):
 
 
 def _participation(symbol, df):
-    """Time-of-day RVOL; indices have no traded volume, so they get a neutral 1.0."""
-    return 1.0 if symbol.endswith("-INDEX") else _tod_rvol(df)
+    """Return RVOL only where genuine traded volume exists.
+
+    Cash indices have no directly traded volume. Never manufacture a neutral
+    RVOL value; index volume confirmation needs a validated breadth/futures feed.
+    """
+    return None if symbol.endswith("-INDEX") else _tod_rvol(df)
 
 
 def _levels(df, supplied):
@@ -66,6 +71,33 @@ def _fresh_breakout(current_close, previous_close, level, direction, atr):
     if direction == "LONG":
         return float(previous_close) <= float(level) and float(current_close) > float(level) + buffer
     return float(previous_close) >= float(level) and float(current_close) < float(level) - buffer
+
+
+def _higher_timeframe_bias(df):
+    """Return latest fully completed 15m EMA trend; never use a partial bucket."""
+    if not isinstance(df.index, pd.DatetimeIndex):
+        return None
+    raw = df[["open", "high", "low", "close", "volume"]].copy().sort_index()
+    grouped = raw.resample("15min", label="right", closed="left",
+                           origin="start_day", offset="15min")
+    counts = grouped["close"].count()
+    bars = grouped.agg({"open": "first", "high": "max", "low": "min",
+                        "close": "last", "volume": "sum"})
+    bars = bars.loc[counts.eq(3)].dropna(subset=["open", "high", "low", "close"])
+    if len(bars) < 55:
+        return None
+    htf = add_indicators(bars)
+    current, previous = htf.iloc[-1], htf.iloc[-2]
+    if not _finite(current.ema9, current.ema21, current.ema50,
+                   current.close, previous.ema21):
+        return None
+    rising = float(current.ema21) > float(previous.ema21)
+    falling = float(current.ema21) < float(previous.ema21)
+    if current.ema9 > current.ema21 > current.ema50 and current.close > current.ema21 and rising:
+        return "LONG"
+    if current.ema9 < current.ema21 < current.ema50 and current.close < current.ema21 and falling:
+        return "SHORT"
+    return "NEUTRAL"
 
 
 def _grade(score):
@@ -242,7 +274,11 @@ class _Group4Base:
             elif not bull and value < float(c.close):
                 next_levels.append(value)
         next_level = min(next_levels) if bull and next_levels else max(next_levels) if next_levels else None
-        room_clear = next_level is None or abs(next_level - float(c.close)) >= 2.2 * risk
+        # Unknown structure ahead is not evidence of clear target room.
+        room_clear = (next_level is not None and
+                      abs(next_level - float(c.close)) >= 2.2 * risk)
+        htf_bias = _higher_timeframe_bias(df)
+        htf_opposed = htf_bias in {"LONG", "SHORT"} and htf_bias != direction
 
         participation = 15 if rvol is not None and rvol >= 1.5 else 10 if rvol is not None and rvol >= 1.0 else 0
         adx_points = 6 if float(c.adx14) >= 18 and adx_rising else 4 if float(c.adx14) >= 14 else 0
@@ -260,8 +296,9 @@ class _Group4Base:
                           ((float(close_position) >= 0.70) if bull else
                            (float(close_position) <= 0.30)))
         location = 15 if stop_distance <= 1.25 * atr and extension <= self.max_extension_atr and room_clear else 0
-        timing = 5 if rvol is not None and extension <= self.max_extension_atr and candle_quality else (
-            2 if rvol is not None and extension <= self.max_extension_atr else 0)
+        # Volume is scored once under participation, not again under timing.
+        timing = 5 if extension <= self.max_extension_atr and candle_quality else (
+            2 if extension <= self.max_extension_atr else 0)
 
         blockers = []
         if not _finite(extension, stop_distance) or extension > self.max_extension_atr:
@@ -269,7 +306,9 @@ class _Group4Base:
         if stop_distance > 1.25 * atr:
             blockers.append("excessive_stop_distance")
         if not room_clear:
-            blockers.append("insufficient_target_room")
+            blockers.append("insufficient_or_unknown_target_room")
+        if htf_opposed:
+            blockers.append("opposed_completed_15m_trend")
         if vwap_valid and not vwap_ok and not di_ok:
             blockers.append("vwap_and_di_opposition")
         score, parts = _score({
@@ -347,9 +386,9 @@ class BreakoutRetestContinuation(_Group4Base):
                     self.active.pop(key, None); note("retest_invalidated_after_touch"); continue
                 if not (trigger and directional):
                     note("awaiting_continuation"); continue
-                if rvol is None:
+                if rvol is None and not symbol.endswith("-INDEX"):
                     note("tod_rvol_history_insufficient"); continue
-                if (not symbol.endswith("-INDEX") and s.retest_rvol > 0
+                if (rvol is not None and not symbol.endswith("-INDEX") and s.retest_rvol > 0
                         and rvol <= s.retest_rvol):
                     note("renewed_participation_missing"); continue
                 sign = 1 if s.direction == "LONG" else -1
@@ -402,7 +441,9 @@ class BreakoutRetestContinuation(_Group4Base):
             if not broke: continue
             if abs(float(c.close) - float(c.ema9)) / atr > self.max_extension_atr:
                 note("breakout_overextended"); continue
-            if rvol is None or rvol < 1.0:
+            if rvol is None and not symbol.endswith("-INDEX"):
+                note("tod_rvol_history_insufficient"); continue
+            if rvol is not None and rvol < 1.0:
                 note("breakout_participation_missing"); continue
             event_id = f"{symbol}|{name}|{level:.4f}|{df.index[-1]}"
             self.active[(symbol, name, direction)] = Group4Setup(
@@ -471,9 +512,10 @@ class FailedBreakoutTrap(_Group4Base):
                 if not (follow and directional):
                     note("awaiting_follow_through"); continue
                 direction = "SHORT" if s.direction == "LONG" else "LONG"
-                if rvol is None:
+                if rvol is None and not symbol.endswith("-INDEX"):
                     note("tod_rvol_history_insufficient"); continue
-                if rvol < 1.0 or (s.failure_rvol > 0 and rvol < s.failure_rvol):
+                if rvol is not None and (rvol < 1.0 or
+                        (s.failure_rvol > 0 and rvol < s.failure_rvol)):
                     note("reversal_participation_missing"); continue
                 sign = 1 if direction == "LONG" else -1
                 stop = s.failure_extreme - sign*.15*atr
