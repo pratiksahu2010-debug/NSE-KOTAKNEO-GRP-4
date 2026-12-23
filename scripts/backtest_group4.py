@@ -131,6 +131,13 @@ def run_backtest(csv_path, symbol, output_path=None, cost_bps=0.0):
             signal = engine.evaluate(symbol, current, levels)
             if signal is None:
                 continue
+            # Mirror the live scanner's Group 4 score/grade and minimum 2R gate.
+            risk = abs(float(signal["entry"]) - float(signal["stop"]))
+            reward = abs(float(signal["t2"]) - float(signal["entry"]))
+            if (signal["score"] < 65 or
+                    signal["grade"] not in {"CONFIRMED", "HIGH_PRIORITY"} or
+                    risk <= 0 or reward / risk < 2.0):
+                continue
             future = raw.iloc[index + 1:index + 13]
             outcome = simulate_horizons(signal, future, cost_bps=cost_bps)
             record = {
