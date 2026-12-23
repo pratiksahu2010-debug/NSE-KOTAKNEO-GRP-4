@@ -13,6 +13,18 @@ def test_kotak_keepalive_targets_the_render_kotak_service():
     assert 'time(9, 0) <= now.time() <= time(15, 30)' in workflow
 
 
+def test_keepalive_parses_the_actual_public_health_schema():
+    workflow = (WORKFLOWS / "render-kotakneo-keepalive.yml").read_text()
+    assert 'market = report.get("market") or {}' in workflow
+    assert 'scanner = report.get("scanner") or {}' in workflow
+    assert 'checks = report.get("checks") or {}' in workflow
+    assert 'session = checks.get("kotak_session") or {}' in workflow
+    assert 'session.get("ok") is True' in workflow
+    assert 'scanner.get("thread_alive") is True' in workflow
+    assert 'scanner.get("ready") is True' in workflow
+    assert 'market_state == "nse_holiday"' in workflow
+
+
 def test_repository_has_no_keepalive_workflows_for_other_bots():
     assert not (WORKFLOWS / "render-keepalive.yml").exists()
     assert not (WORKFLOWS / "render-market-hours-keepalive.yml").exists()

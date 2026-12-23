@@ -11,6 +11,18 @@ def _env_bool(name, default=False):
     raise ValueError(f"{name} must be a boolean value")
 
 
+def _telegram_token_from_env(value):
+    """Normalize common copy/paste wrappers without logging or exposing the token."""
+    token = (value or "").strip()
+    if len(token) >= 2 and token[0] == token[-1] and token[0] in {"'", '"'}:
+        token = token[1:-1].strip()
+    # Bot API URLs add the literal "bot" prefix themselves. Users sometimes
+    # paste that URL segment into Render as part of the token.
+    if token[:3].lower() == "bot" and len(token) > 3 and token[3].isdigit():
+        token = token[3:]
+    return token
+
+
 @dataclass(frozen=True)
 class Settings:
     # Compatibility aliases retained for the existing scanner's public config shape.
@@ -66,8 +78,8 @@ class Settings:
             symbols=symbols,
             subscription_limit=limit,
             database_url=os.getenv("DATABASE_URL", "").strip(),
-            telegram_token=os.getenv("TELEGRAM_BOT_TOKEN", "").strip(),
-            telegram_chat_id=os.getenv("TELEGRAM_CHAT_ID", "").strip(),
+            telegram_token=_telegram_token_from_env(os.getenv("TELEGRAM_BOT_TOKEN", "")),
+            telegram_chat_id=os.getenv("TELEGRAM_CHAT_ID", "").strip().strip('"').strip("'"),
             min_score=min_score,
             min_adx_full=min_adx_full,
             min_adx_partial=min_adx_partial,

@@ -58,7 +58,7 @@ jobs:
             exit 1
           fi
 
-      - name: Verify the scanner passed Kotak authentication
+      - name: Verify the actual public health report
         if: steps.market.outputs.allowed == 'true'
         env:
           BOT_URL: https://nse-kotakneo-grp-4.onrender.com
@@ -70,10 +70,34 @@ jobs:
           while [ "${attempt}" -le "${max_attempts}" ]; do
             report="$(curl --silent --show-error --connect-timeout 5 --max-time 10 \
               "${BOT_URL}/health" 2>/dev/null || true)"
-            state="$(printf '%s' "${report}" | python -c 'import json,sys; r=json.load(sys.stdin); market=r.get("market",{}).get("session_state"); stage=r.get("scanner",{}).get("startup_stage"); print("NSE_HOLIDAY" if market=="nse_holiday" else ("KOTAK_AUTHENTICATED:"+str(stage) if stage in {"universe_build","websocket_start","historical_backfill","feed_validation","strategy_running"} else ("AUTH_RETRY:"+str(stage) if stage in {"backoff","rate_limited"} else "WAIT:"+str(stage or "not_started"))))' 2>/dev/null || true)"
+            state="$(printf '%s' "${report}" | python -c '
+          import json, sys
+          try:
+              report = json.load(sys.stdin)
+          except (ValueError, TypeError):
+              print("WAIT:health_report_unavailable")
+              raise SystemExit(0)
+          market = report.get("market") or {}
+          scanner = report.get("scanner") or {}
+          checks = report.get("checks") or {}
+          session = checks.get("kotak_session") or {}
+          market_state = market.get("session_state")
+          scanner_state = scanner.get("state")
+          if market_state == "nse_holiday":
+              print("NSE_HOLIDAY")
+          elif scanner_state in {"backoff", "rate_limited"}:
+              print("AUTH_RETRY:" + str(scanner_state))
+          elif session.get("ok") is True and scanner.get("thread_alive") is True:
+              if market.get("is_open") is not True or scanner.get("ready") is True:
+                  print("KOTAK_AUTHENTICATED:" + str(scanner.get("startup_stage") or scanner_state))
+              else:
+                  print("WAIT:market_feed_not_ready")
+          else:
+              print("WAIT:" + str(scanner.get("startup_stage") or scanner_state or "not_started"))
+          ' 2>/dev/null || true)"
             case "${state}" in
               KOTAK_AUTHENTICATED:*)
-                echo "Kotak Neo authentication passed; scanner startup stage=${state#*:}"
+                echo "Kotak session verified from /health; scanner stage=${state#*:}"
                 exit 0
                 ;;
               NSE_HOLIDAY)
@@ -81,15 +105,15 @@ jobs:
                 exit 0
                 ;;
               AUTH_RETRY:*)
-                echo "Kotak authentication has entered retry state: ${state#*:}" >&2
+                echo "Scanner has entered retry state: ${state#*:}" >&2
                 exit 1
                 ;;
             esac
-            echo "Waiting for Kotak authentication: ${state} (attempt ${attempt}/${max_attempts})"
+            echo "Waiting for Kotak session and scanner readiness: ${state} (attempt ${attempt}/${max_attempts})"
             if [ "${attempt}" -lt "${max_attempts}" ]; then sleep 5; fi
             attempt=$((attempt + 1))
           done
-          echo "Kotak authentication was not confirmed after scanner wake; inspect sanitized Render auth logs." >&2
+          echo "Kotak session/readiness was not confirmed; inspect sanitized Render logs." >&2
           exit 1
 
       - name: Skip outside market hours
