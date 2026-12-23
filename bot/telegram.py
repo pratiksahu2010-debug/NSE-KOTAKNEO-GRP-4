@@ -4,7 +4,7 @@ from collections.abc import Mapping
 
 class Telegram:
     def __init__(self, token, chat):
-        self.token, self.chat = token, chat
+        self.token, self.chat = (token or "").strip(), (chat or "").strip()
         self.session = requests.Session()
 
     def verify(self):
@@ -19,7 +19,11 @@ class Telegram:
             except (requests.RequestException, ValueError):
                 return {"ok": False, "error": f"{method}: transport failure (details redacted)"}
             if not isinstance(payload, Mapping) or payload.get("ok") is not True:
-                detail = payload.get("description", "rejected") if isinstance(payload, Mapping) else "invalid JSON response"
+                if method == "getMe" and getattr(response, "status_code", None) == 401:
+                    detail = ("HTTP 401: Telegram rejected the bot token. Check the current BotFather token; "
+                              "the token must not include the API URL's literal 'bot' prefix.")
+                else:
+                    detail = payload.get("description", "rejected") if isinstance(payload, Mapping) else "invalid JSON response"
                 return {"ok": False, "error": f"{method}: {detail}"}
         return {"ok": True, "error": None}
 
