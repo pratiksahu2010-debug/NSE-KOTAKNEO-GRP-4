@@ -1059,7 +1059,7 @@ async def _scan(cfg, db):
                         "atr14", "adx14", "ema9", "ema21", "ema50",
                         "plus_di", "minus_di", "rsi14", "macd_hist",
                         "bb_width_percentile_100", "candle_body_pct", "close_position",
-                        "atr14_expanding", "bb_width_expanding",
+                        "atr14_expanding", "bb_width_expanding", "bb_squeeze_release",
                     ]
                     if not is_index:
                         required_indicators.append("vwap")
