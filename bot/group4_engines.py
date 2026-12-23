@@ -75,11 +75,12 @@ def _grade(score):
 
 
 def _score(parts):
-    # Group 4 weights: event 30, trend 15, participation 15, regime 10,
-    # location/reward room 15, timing/data 15.
+    # Keep the original 100-point floor while making momentum an explicit,
+    # independently auditable component for the 30-60 minute holding objective.
     weights = {"event_quality": 30, "trend_confirmation": 15,
-               "participation": 15, "volatility_regime": 10,
-               "location_room": 15, "timing_data": 15}
+               "momentum_confirmation": 10, "participation": 15,
+               "volatility_regime": 10, "location_room": 15,
+               "timing_data": 5}
     clean = {k: max(0.0, min(float(weights[k]), float(parts.get(k, 0))))
              for k in weights}
     return round(sum(clean.values())), clean
@@ -200,12 +201,32 @@ class _Group4Base:
     def _common_score(self, df, direction, event_points, stop, rvol, levels, is_index=False):
         c, p = df.iloc[-1], df.iloc[-2]
         bull = direction == "LONG"
-        ema_ok = (c.ema9 > c.ema21) if bull else (c.ema9 < c.ema21)
         di_ok = (c.plus_di > c.minus_di) if bull else (c.minus_di > c.plus_di)
         raw_vwap = getattr(c, "vwap", float("nan"))
         vwap_valid = _finite(raw_vwap) and float(raw_vwap) > 0
         vwap_ok = ((float(c.close) > float(raw_vwap)) if bull else
                    (float(c.close) < float(raw_vwap))) if vwap_valid else False
+
+        # Production frames contain EMA50. The fallback keeps the pure engine
+        # usable with legacy fixtures; the live scanner separately fails closed
+        # unless every new indicator is finite.
+        ema50 = getattr(c, "ema50", float("nan"))
+        ema_stack = ((c.ema9 > c.ema21 > ema50 and c.close > ema50) if bull else
+                     (c.ema9 < c.ema21 < ema50 and c.close < ema50)) if _finite(ema50) else (
+                     (c.ema9 > c.ema21) if bull else (c.ema9 < c.ema21))
+        trend = (15 if ema_stack and di_ok and (vwap_ok or is_index)
+                 else 10 if ema_stack and di_ok else 6 if (ema_stack or vwap_ok or di_ok) else 0)
+
+        rsi_now, rsi_prev = getattr(c, "rsi14", float("nan")), getattr(p, "rsi14", float("nan"))
+        macd_now, macd_prev = getattr(c, "macd_hist", float("nan")), getattr(p, "macd_hist", float("nan"))
+        rsi_ok = (_finite(rsi_now, rsi_prev) and
+                  ((float(rsi_now) >= 55 and float(rsi_now) >= float(rsi_prev)) if bull else
+                   (float(rsi_now) <= 45 and float(rsi_now) <= float(rsi_prev))))
+        macd_ok = (_finite(macd_now, macd_prev) and
+                   ((float(macd_now) > 0 and float(macd_now) >= float(macd_prev)) if bull else
+                    (float(macd_now) < 0 and float(macd_now) <= float(macd_prev))))
+        momentum = 10 if rsi_ok and macd_ok else 5 if rsi_ok or macd_ok else 0
+
         adx_rising = float(c.adx14) >= float(p.adx14)
         atr = float(c.atr14)
         extension = abs(float(c.close) - float(c.ema9)) / atr
@@ -222,13 +243,26 @@ class _Group4Base:
                 next_levels.append(value)
         next_level = min(next_levels) if bull and next_levels else max(next_levels) if next_levels else None
         room_clear = next_level is None or abs(next_level - float(c.close)) >= 2.2 * risk
-        # Index spot feeds often carry no traded volume; never substitute an unweighted
-        # session mean and call it VWAP. EMA/DI remain usable directional context.
-        trend = 15 if ema_ok and di_ok and (vwap_ok or is_index) else 8 if (ema_ok or vwap_ok or di_ok) else 0
+
         participation = 15 if rvol is not None and rvol >= 1.5 else 10 if rvol is not None and rvol >= 1.0 else 0
-        regime = 10 if float(c.adx14) >= 18 and adx_rising else 6 if float(c.adx14) >= 14 else 0
+        adx_points = 6 if float(c.adx14) >= 18 and adx_rising else 4 if float(c.adx14) >= 14 else 0
+        atr_expanding = bool(getattr(c, "atr14_expanding", False))
+        bb_expanding = bool(getattr(c, "bb_width_expanding", False))
+        bb_squeeze_release = bool(getattr(c, "bb_squeeze_release", False))
+        volatility_expansion = (4 if bb_squeeze_release else
+                                3 if atr_expanding and bb_expanding else
+                                2 if atr_expanding or bb_expanding else 0)
+        regime = adx_points + volatility_expansion
+
+        body_pct = getattr(c, "candle_body_pct", float("nan"))
+        close_position = getattr(c, "close_position", float("nan"))
+        candle_quality = (_finite(body_pct, close_position) and float(body_pct) >= 0.45 and
+                          ((float(close_position) >= 0.70) if bull else
+                           (float(close_position) <= 0.30)))
         location = 15 if stop_distance <= 1.25 * atr and extension <= self.max_extension_atr and room_clear else 0
-        timing = 15 if rvol is not None and extension <= self.max_extension_atr else 0
+        timing = 5 if rvol is not None and extension <= self.max_extension_atr and candle_quality else (
+            2 if rvol is not None and extension <= self.max_extension_atr else 0)
+
         blockers = []
         if not _finite(extension, stop_distance) or extension > self.max_extension_atr:
             blockers.append("excessive_extension")
@@ -238,9 +272,12 @@ class _Group4Base:
             blockers.append("insufficient_target_room")
         if vwap_valid and not vwap_ok and not di_ok:
             blockers.append("vwap_and_di_opposition")
-        score, parts = _score({"event_quality": event_points, "trend_confirmation": trend,
-                               "participation": participation, "volatility_regime": regime,
-                               "location_room": location, "timing_data": timing})
+        score, parts = _score({
+            "event_quality": event_points, "trend_confirmation": trend,
+            "momentum_confirmation": momentum, "participation": participation,
+            "volatility_regime": regime, "location_room": location,
+            "timing_data": timing,
+        })
         return score, parts, room_clear, blockers
 
 
@@ -353,7 +390,11 @@ class BreakoutRetestContinuation(_Group4Base):
                         "t1": float(c.close) + sign*risk, "t2": t2,
                         "t3": t3, "score": score, "grade": grade,
                         "grade_policy": policy, "components": parts, "time": str(df.index[-1]),
-                        "event_id": s.event_id, "event_type": "accepted_breakout_retest"}
+                        "event_id": s.event_id, "event_type": "accepted_breakout_retest",
+                        "holding_window_minutes": "30-60", "review_after_minutes": 30,
+                        "time_stop_minutes": 60, "time_stop_basis": "from manual fill",
+                        "exit_on_structure_failure": True,
+                        "management_note": "Signal-only; monitor manually. No position tracking or exit orders."}
         # Arm only on a fresh close beyond a pre-existing reference level.
         for name, level, direction in self._candidate_levels(df, levels):
             if (symbol, name, direction) in self.active: continue
@@ -472,7 +513,11 @@ class FailedBreakoutTrap(_Group4Base):
                         "t1": float(c.close) + sign*risk, "t2": t2,
                         "t3": t3, "score": score, "grade": grade,
                         "grade_policy": policy, "components": parts, "time": str(df.index[-1]),
-                        "event_id": s.event_id, "event_type": "failed_breakout_trap"}
+                        "event_id": s.event_id, "event_type": "failed_breakout_trap",
+                        "holding_window_minutes": "30-60", "review_after_minutes": 30,
+                        "time_stop_minutes": 60, "time_stop_basis": "from manual fill",
+                        "exit_on_structure_failure": True,
+                        "management_note": "Signal-only; monitor manually. No position tracking or exit orders."}
         for name, level, direction in self._candidate_levels(df, levels):
             key = (symbol, name, direction)
             if key in self.active: continue

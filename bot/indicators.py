@@ -79,4 +79,26 @@ def add_indicators(df):
     x["session_mean"] = typical.groupby(session_key).cumsum() / session_count
     x["ema21_slope"] = x.ema21.diff(3) / 3
     x["atr_pct"] = x.atr14 / x.close.replace(0, np.nan) * 100
+
+    # Volatility regime for short-horizon breakout/retest decisions.
+    # The percentile uses only the trailing 100 completed bars, including
+    # the current completed bar; it does not use future observations.
+    bb_mid = x.close.rolling(20, min_periods=20).mean()
+    bb_std = x.close.rolling(20, min_periods=20).std(ddof=0)
+    x["bb_upper"] = bb_mid + 2.0 * bb_std
+    x["bb_lower"] = bb_mid - 2.0 * bb_std
+    x["bb_width"] = ((x["bb_upper"] - x["bb_lower"]) /
+                     bb_mid.replace(0, np.nan))
+    x["bb_width_percentile_100"] = x["bb_width"].rolling(
+        100, min_periods=40
+    ).apply(lambda values: 100.0 * (values <= values[-1]).sum() / len(values),
+            raw=True)
+    x["bb_width_expanding"] = x["bb_width"] > x["bb_width"].shift(1)
+    x["bb_squeeze"] = x["bb_width_percentile_100"] <= 20.0
+    x["bb_squeeze_release"] = x["bb_width_expanding"] & x["bb_squeeze"].shift(1).fillna(False)
+    x["atr14_expanding"] = x["atr14"] > x["atr14"].shift(2)
+
+    candle_range = (x.high - x.low).replace(0, np.nan)
+    x["candle_body_pct"] = (x.close - x.open).abs() / candle_range
+    x["close_position"] = (x.close - x.low) / candle_range
     return x

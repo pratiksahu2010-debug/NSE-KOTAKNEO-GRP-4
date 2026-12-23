@@ -32,7 +32,9 @@ def test_indicator_output_has_expected_finite_fields_for_trending_series():
     }, index=index)
     result = add_indicators(frame)
     for name in ("ema9", "ema21", "ema50", "rsi14", "atr14", "adx14",
-                 "plus_di", "minus_di", "vwap", "rvol20", "session_mean"):
+                 "plus_di", "minus_di", "vwap", "rvol20", "session_mean",
+                 "bb_width", "bb_width_percentile_100", "candle_body_pct",
+                 "close_position"):
         assert np.isfinite(float(result[name].iloc[-1])), name
 
 
@@ -72,3 +74,36 @@ def test_fully_flat_market_produces_zero_adx_di_after_warmup():
     assert adx.iloc[-1] == 0.0
     assert plus_di.iloc[-1] == 0.0
     assert minus_di.iloc[-1] == 0.0
+
+
+def test_short_horizon_indicators_are_causal_and_expansion_flags_are_boolean():
+    index = pd.date_range("2026-11-02 09:15", periods=180, freq="5min", tz="Asia/Kolkata")
+    close = np.linspace(100.0, 112.0, len(index))
+    frame = pd.DataFrame({
+        "open": close - 0.2, "high": close + 0.5,
+        "low": close - 0.5, "close": close,
+        "volume": np.full(len(index), 1200.0),
+    }, index=index)
+    result = add_indicators(frame)
+    assert np.isfinite(float(result["bb_width_percentile_100"].iloc[-1]))
+    assert isinstance(result["atr14_expanding"].iloc[-1], (bool, np.bool_))
+    assert isinstance(result["bb_width_expanding"].iloc[-1], (bool, np.bool_))
+    assert isinstance(result["bb_squeeze_release"].iloc[-1], (bool, np.bool_))
+    assert 0.0 <= float(result["candle_body_pct"].iloc[-1]) <= 1.0
+    assert 0.0 <= float(result["close_position"].iloc[-1]) <= 1.0
+
+
+def test_bollinger_width_percentile_uses_trailing_window_only():
+    index = pd.date_range("2026-11-02 09:15", periods=150, freq="5min", tz="Asia/Kolkata")
+    close = np.linspace(100.0, 110.0, len(index))
+    frame = pd.DataFrame({
+        "open": close - 0.1, "high": close + 0.3,
+        "low": close - 0.3, "close": close,
+        "volume": np.full(len(index), 1000.0),
+    }, index=index)
+    first = add_indicators(frame)
+    changed_future = frame.copy()
+    changed_future.iloc[-1, changed_future.columns.get_loc("close")] *= 1.05
+    second = add_indicators(changed_future)
+    # Changing the final candle cannot alter the already-computed prior percentile.
+    assert first["bb_width_percentile_100"].iloc[-2] == second["bb_width_percentile_100"].iloc[-2]

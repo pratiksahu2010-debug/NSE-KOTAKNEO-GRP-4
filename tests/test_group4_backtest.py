@@ -1,0 +1,54 @@
+import pandas as pd
+import pytest
+
+from scripts.backtest_group4 import simulate_horizons
+
+
+def _signal(direction="LONG"):
+    if direction == "LONG":
+        return {"direction": direction, "entry": 100.0, "stop": 99.0,
+                "t1": 101.0, "t2": 102.0, "t3": 103.0}
+    return {"direction": direction, "entry": 100.0, "stop": 101.0,
+            "t1": 99.0, "t2": 98.0, "t3": 97.0}
+
+
+def _future(open_=100.0, high=100.5, low=99.5, close=100.0):
+    index = pd.date_range("2026-12-01 10:00", periods=12, freq="5min",
+                          tz="Asia/Kolkata")
+    return pd.DataFrame({
+        "open": [open_] * 12, "high": [high] * 12,
+        "low": [low] * 12, "close": [close] * 12,
+        "volume": [1000.0] * 12,
+    }, index=index)
+
+
+def test_backtest_uses_conservative_stop_first_when_stop_and_t2_hit_same_bar():
+    future = _future(high=102.2, low=98.8, close=101.0)
+    result = simulate_horizons(_signal(), future)
+    assert result["r_30m"] == pytest.approx(-1.0)
+    assert result["r_45m"] == pytest.approx(-1.0)
+    assert result["r_60m"] == pytest.approx(-1.0)
+    assert result["exit_30m"] == "stop"
+
+
+def test_backtest_records_t2_exit_and_round_trip_costs():
+    future = _future(high=102.2, low=99.5, close=101.5)
+    result = simulate_horizons(_signal(), future, cost_bps=10)
+    assert result["r_30m"] == pytest.approx(1.9)
+    assert result["exit_60m"] == "target2"
+
+
+def test_backtest_marks_open_trade_at_30_45_and_60_minute_closes():
+    future = _future(high=101.2, low=99.5, close=101.0)
+    result = simulate_horizons(_signal(), future)
+    assert result["r_30m"] == pytest.approx(1.0)
+    assert result["r_45m"] == pytest.approx(1.0)
+    assert result["r_60m"] == pytest.approx(1.0)
+    assert result["exit_60m"] == "time_exit"
+
+
+def test_backtest_handles_put_direction_symmetrically():
+    future = _future(high=100.5, low=97.8, close=98.5)
+    result = simulate_horizons(_signal("SHORT"), future)
+    assert result["r_30m"] == pytest.approx(2.0)
+    assert result["exit_30m"] == "target2"

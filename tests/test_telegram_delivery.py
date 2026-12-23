@@ -69,3 +69,23 @@ def test_telegram_send_surfaces_broker_rejection_without_leaking_token():
         telegram.send(sample_signal())
 
     assert "secret-token" not in str(error.value)
+
+
+def test_telegram_signal_includes_manual_holding_window_and_time_stop():
+    signal = sample_signal()
+    signal.update({
+        "holding_window_minutes": "30-60",
+        "review_after_minutes": 30,
+        "time_stop_minutes": 60,
+        "time_stop_basis": "from manual fill",
+    })
+    telegram = Telegram("token", "chat")
+    telegram.session = FakeSession({
+        "ok": True, "result": {"message_id": 732, "chat": {"id": 1}},
+    })
+    telegram.send(signal)
+    message = telegram.session.calls[0][1]["text"]
+    assert "Holding objective: 30-60 minutes" in message
+    assert "Review after: 30 minutes" in message
+    assert "Time stop: 60 minutes from your actual fill" in message
+    assert "no position is monitored" in message
