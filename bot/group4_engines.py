@@ -18,6 +18,15 @@ def _finite(*values):
         return False
 
 
+def _directional_candle_quality(c, direction, min_body=0.45):
+    body = getattr(c, "candle_body_pct", float("nan"))
+    position = getattr(c, "close_position", float("nan"))
+    if not _finite(body, position) or float(body) < min_body:
+        return False
+    return (float(position) >= 0.70 if direction == "LONG"
+            else float(position) <= 0.30)
+
+
 def _tod_rvol(df, index=-1, min_sessions=5):
     """Compare a bar only with the same 5-minute clock slot on prior sessions."""
     if not isinstance(df.index, pd.DatetimeIndex):
@@ -305,6 +314,8 @@ class _Group4Base:
             blockers.append("excessive_extension")
         if stop_distance > 1.25 * atr:
             blockers.append("excessive_stop_distance")
+        if not candle_quality:
+            blockers.append("weak_trigger_candle")
         if not room_clear:
             blockers.append("insufficient_or_unknown_target_room")
         if htf_opposed:
@@ -357,13 +368,13 @@ class BreakoutRetestContinuation(_Group4Base):
                 if s.direction == "LONG":
                     touched = float(c.low) <= s.level + .20 * atr
                     held = float(c.close) >= s.level - .10 * atr
-                    failed = (float(c.close) < s.level - .35 * atr or
-                              float(c.low) < s.level - .35 * atr)
+                    failed = (float(c.close) < s.level - .25 * atr or
+                              float(c.low) < s.level - .25 * atr)
                 else:
                     touched = float(c.high) >= s.level - .20 * atr
                     held = float(c.close) <= s.level + .10 * atr
-                    failed = (float(c.close) > s.level + .35 * atr or
-                              float(c.high) > s.level + .35 * atr)
+                    failed = (float(c.close) > s.level + .25 * atr or
+                              float(c.high) > s.level + .25 * atr)
                 if failed:
                     self.active.pop(key, None); note("retest_invalidated"); continue
                 if touched and held:
@@ -384,8 +395,8 @@ class BreakoutRetestContinuation(_Group4Base):
                                      float(c.high) > s.level + .35 * atr))
                 if invalidated:
                     self.active.pop(key, None); note("retest_invalidated_after_touch"); continue
-                if not (trigger and directional):
-                    note("awaiting_continuation"); continue
+                if not (trigger and directional and _directional_candle_quality(c, s.direction)):
+                    note("awaiting_continuation_or_candle_quality"); continue
                 if rvol is None and not symbol.endswith("-INDEX"):
                     note("tod_rvol_history_insufficient"); continue
                 if (rvol is not None and not symbol.endswith("-INDEX") and s.retest_rvol > 0
@@ -439,6 +450,8 @@ class BreakoutRetestContinuation(_Group4Base):
             if (symbol, name, direction) in self.active: continue
             broke = _fresh_breakout(c.close, previous.close, level, direction, atr)
             if not broke: continue
+            if not _directional_candle_quality(c, direction):
+                note("breakout_candle_quality_missing"); continue
             if abs(float(c.close) - float(c.ema9)) / atr > self.max_extension_atr:
                 note("breakout_overextended"); continue
             if rvol is None and not symbol.endswith("-INDEX"):
@@ -509,8 +522,8 @@ class FailedBreakoutTrap(_Group4Base):
                     self.active.pop(key, None); note("failed_breakout_reaccepted"); continue
                 follow = float(c.close) < s.failure_trigger if s.direction == "LONG" else float(c.close) > s.failure_trigger
                 directional = float(c.close) < float(c.open) if s.direction == "LONG" else float(c.close) > float(c.open)
-                if not (follow and directional):
-                    note("awaiting_follow_through"); continue
+                if not (follow and directional and _directional_candle_quality(c, "SHORT" if s.direction == "LONG" else "LONG")):
+                    note("awaiting_follow_through_or_candle_quality"); continue
                 direction = "SHORT" if s.direction == "LONG" else "LONG"
                 if rvol is None and not symbol.endswith("-INDEX"):
                     note("tod_rvol_history_insufficient"); continue
