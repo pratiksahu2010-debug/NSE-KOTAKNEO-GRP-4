@@ -25,6 +25,10 @@ def market_frame(days=4):
                 "open": 100.0, "high": 100.5, "low": 99.5, "close": 100.0,
                 "volume": 100.0, "atr14": 1.0, "ema9": 100.0, "ema21": 99.9,
                 "vwap": 99.9, "adx14": 24.0, "plus_di": 25.0, "minus_di": 10.0,
+                "ema50": 99.8, "rsi14": 58.0, "macd_hist": 0.10,
+                "atr14_expanding": True, "bb_width_expanding": True,
+                "bb_width_percentile_100": 65.0, "candle_body_pct": 0.60,
+                "close_position": 0.80,
             })
     frame = pd.DataFrame(rows, index=pd.DatetimeIndex(stamps))
     frame.index.name = "time"
@@ -81,6 +85,11 @@ def test_engine_4a_confirms_retest_then_separate_continuation():
     assert signal["stop"] < signal["entry"] < signal["t1"] < signal["t2"] < signal["t3"]
     assert signal["score"] >= 65
     assert signal["grade_policy"] in {"B", "A", "A+"}
+    assert signal["components"]["momentum_confirmation"] == 10
+    assert signal["holding_window_minutes"] == "30-60"
+    assert signal["review_after_minutes"] == 30
+    assert signal["time_stop_minutes"] == 60
+    assert signal["time_stop_basis"] == "from manual fill"
     cooldown = engine.active[("TEST", "PDH", "LONG")]
     assert cooldown.status == "COOLDOWN"
     assert cooldown.cooldown_remaining == 3
@@ -161,6 +170,12 @@ def test_engine_4b_requires_close_back_through_and_separate_follow_through():
     frame.iloc[-1, frame.columns.get_loc("minus_di")] = 30.0
     frame.iloc[-1, frame.columns.get_loc("adx14")] = 25.0
     frame.iloc[-2, frame.columns.get_loc("adx14")] = 24.0
+    frame.iloc[-1, frame.columns.get_loc("ema50")] = 100.2
+    frame.iloc[-1, frame.columns.get_loc("rsi14")] = 42.0
+    frame.iloc[-2, frame.columns.get_loc("rsi14")] = 44.0
+    frame.iloc[-1, frame.columns.get_loc("macd_hist")] = -0.20
+    frame.iloc[-2, frame.columns.get_loc("macd_hist")] = -0.10
+    frame.iloc[-1, frame.columns.get_loc("close_position")] = 0.20
 
     engine = FailedBreakoutTrap(max_setup_bars=8, max_extension_atr=1.0)
     setup = Group4Setup(
@@ -364,3 +379,33 @@ def test_structure_cap_cannot_invert_t3_below_t2():
     assert signal is None
     # The earlier structural-room blocker correctly rejects this before target construction.
     assert engine.last_reasons.get("insufficient_target_room") == 1
+
+
+
+def test_group4_score_rewards_directional_rsi_macd_and_expansion():
+    frame = market_frame()
+    engine = BreakoutRetestContinuation()
+    stop = 99.0
+    aligned = frame.copy()
+    aligned.iloc[-1, aligned.columns.get_loc("ema50")] = 99.0
+    aligned.iloc[-1, aligned.columns.get_loc("rsi14")] = 60.0
+    aligned.iloc[-2, aligned.columns.get_loc("rsi14")] = 57.0
+    aligned.iloc[-1, aligned.columns.get_loc("macd_hist")] = 0.25
+    aligned.iloc[-2, aligned.columns.get_loc("macd_hist")] = 0.10
+    aligned.iloc[-1, aligned.columns.get_loc("close_position")] = 0.85
+    score_aligned, parts_aligned, _, _ = engine._common_score(
+        aligned, "LONG", 24, stop, 1.8, {"PWH": 120.0}
+    )
+    assert parts_aligned["momentum_confirmation"] == 10
+    assert parts_aligned["volatility_regime"] == 10
+
+    opposed = aligned.copy()
+    opposed.iloc[-1, opposed.columns.get_loc("rsi14")] = 43.0
+    opposed.iloc[-2, opposed.columns.get_loc("rsi14")] = 45.0
+    opposed.iloc[-1, opposed.columns.get_loc("macd_hist")] = -0.2
+    opposed.iloc[-2, opposed.columns.get_loc("macd_hist")] = -0.1
+    score_opposed, parts_opposed, _, _ = engine._common_score(
+        opposed, "LONG", 24, stop, 1.8, {"PWH": 120.0}
+    )
+    assert parts_opposed["momentum_confirmation"] == 0
+    assert score_aligned > score_opposed
