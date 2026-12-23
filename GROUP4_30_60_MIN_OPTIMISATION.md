@@ -18,7 +18,11 @@ The existing 4A accepted-breakout/retest and 4B failed-breakout/trap state machi
 
 The Group 4 score remains 100 points: event quality 30, trend 15, momentum 10, participation 15, volatility regime 10, location/reward room 15, and timing/data 5. RSI/MACD and volatility evidence contribute to score rather than becoming independent hard gates. The existing 65 score/grade and 2R risk gates are not relaxed. The live scanner now fails closed when the new required indicator values are missing or non-finite.
 
-Time-of-day RVOL remains based on the same 5-minute clock slot on prior sessions. It is not replaced with a generic rolling volume average. Missing time-of-day history continues to fail closed where the engine already requires RVOL.
+Time-of-day RVOL uses the median volume from the same 5-minute clock slot over at least five prior sessions; a shorter sample is treated as unavailable and stock setups fail closed rather than using a weak baseline. Cash indices have no directly traded spot volume, so the engine never assigns them synthetic RVOL or participation points. Index setups can proceed without volume points, but a validated constituent-breadth or index-futures volume feed would be needed for true participation confirmation.
+
+A completed 15-minute EMA 9/21/50 trend is calculated only from buckets containing all three completed 5-minute bars. A clearly opposed 15-minute trend blocks the setup; neutral 15-minute structure does not add a directional bonus. Missing or incomplete 15-minute buckets are never treated as bullish/bearish confirmation.
+
+Target-room validation now requires an actual known support/resistance level in the trade direction with at least 2.2R of room; no known level is not treated as proof of open space. The retest invalidation buffer is tightened to 0.25 ATR. Breakout, continuation and failed-breakout follow-through candles must have at least 45% body and close in the directional outer 30% of the range. RVOL contributes only to participation, not again to timing.
 
 ## Manual holding plan included in alerts
 
