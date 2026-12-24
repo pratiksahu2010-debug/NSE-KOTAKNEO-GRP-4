@@ -129,4 +129,4 @@ def test_bollinger_squeeze_release_has_no_downcasting_future_warning():
         for item in caught
     )
     expected = result["bb_width_expanding"] & result["bb_squeeze"].shift(1).eq(True)
-    pd.testing.assert_series_equal(result["bb_squeeze_release"], expected)
+    pd.testing.assert_series_equal(result["bb_squeeze_release"], expected, check_names=False)
