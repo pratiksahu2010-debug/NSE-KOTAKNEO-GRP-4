@@ -17,6 +17,10 @@ class CandleBuilder:
 
     @staticmethod
     def _epoch(value):
+        if isinstance(value, datetime):
+            if value.tzinfo is None:
+                value = value.replace(tzinfo=IST)
+            return value.timestamp()
         if isinstance(value, (int, float)):
             value = float(value)
             return value / 1000.0 if value > 10_000_000_000 else value
