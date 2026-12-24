@@ -13,6 +13,7 @@ class CandleBuilder:
         self.history = defaultdict(lambda: deque(maxlen=max_history))
         self.last_cumulative_volume = {}
         self.last_tick_epoch = {}
+        self.last_completed_epoch = {}
 
     @staticmethod
     def _epoch(value):
@@ -108,6 +109,7 @@ class CandleBuilder:
             if closed.pop("_partial", False) or gap_seconds > 300:
                 return None
             self.history[symbol].append(closed)
+            self.last_completed_epoch[symbol] = self._epoch(closed["time"])
             return closed
 
         current["high"] = max(current["high"], price)
@@ -115,3 +117,19 @@ class CandleBuilder:
         current["close"] = price
         current["volume"] += delta
         return None
+
+    def snapshot(self):
+        """Expose live candle state without synthesizing or finalizing any bars."""
+        result = {}
+        for symbol in set(self.current) | set(self.history) | set(self.last_tick_epoch):
+            current = self.current.get(symbol)
+            last_tick = self.last_tick_epoch.get(symbol)
+            last_completed = self.last_completed_epoch.get(symbol)
+            result[symbol] = {
+                "history_bars": len(self.history.get(symbol, ())),
+                "open_bucket": current["time"].isoformat() if current else None,
+                "open_bucket_partial": bool(current.get("_partial")) if current else None,
+                "last_tick_epoch": last_tick,
+                "last_completed_epoch": last_completed,
+            }
+        return result
