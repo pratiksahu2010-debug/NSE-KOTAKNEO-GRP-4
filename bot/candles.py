@@ -13,9 +13,14 @@ class CandleBuilder:
         self.history = defaultdict(lambda: deque(maxlen=max_history))
         self.last_cumulative_volume = {}
         self.last_tick_epoch = {}
+        self.last_completed_epoch = {}
 
     @staticmethod
     def _epoch(value):
+        if isinstance(value, datetime):
+            if value.tzinfo is None:
+                value = value.replace(tzinfo=IST)
+            return value.timestamp()
         if isinstance(value, (int, float)):
             value = float(value)
             return value / 1000.0 if value > 10_000_000_000 else value
@@ -46,6 +51,9 @@ class CandleBuilder:
             rows[row["time"]] = row
         for stamp in sorted(rows):
             self.history[symbol].append(rows[stamp])
+        if rows:
+            latest_stamp = max(rows)
+            self.last_completed_epoch[symbol] = latest_stamp.timestamp()
 
     def reset_live_state(self, symbols=None):
         """Discard in-progress bars and cumulative-volume baselines after a feed gap."""
@@ -108,6 +116,7 @@ class CandleBuilder:
             if closed.pop("_partial", False) or gap_seconds > 300:
                 return None
             self.history[symbol].append(closed)
+            self.last_completed_epoch[symbol] = closed["time"].timestamp()
             return closed
 
         current["high"] = max(current["high"], price)
@@ -115,3 +124,19 @@ class CandleBuilder:
         current["close"] = price
         current["volume"] += delta
         return None
+
+    def snapshot(self):
+        """Expose live candle state without synthesizing or finalizing any bars."""
+        result = {}
+        for symbol in set(self.current) | set(self.history) | set(self.last_tick_epoch):
+            current = self.current.get(symbol)
+            last_tick = self.last_tick_epoch.get(symbol)
+            last_completed = self.last_completed_epoch.get(symbol)
+            result[symbol] = {
+                "history_bars": len(self.history.get(symbol, ())),
+                "open_bucket": current["time"].isoformat() if current else None,
+                "open_bucket_partial": bool(current.get("_partial")) if current else None,
+                "last_tick_epoch": last_tick,
+                "last_completed_epoch": last_completed,
+            }
+        return result

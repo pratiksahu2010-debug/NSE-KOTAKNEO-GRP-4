@@ -1,4 +1,4 @@
-from collections import Counter, deque
+from collections import Counter, defaultdict, deque
 from datetime import datetime, timezone
 import hashlib
 
@@ -20,12 +20,19 @@ class SignalDiagnostics:
         self.totals = Counter()
         self.last_seen = {}
         self.rejections = deque(maxlen=100)
+        self.by_symbol = defaultdict(Counter)
 
     def inc(self, key, amount=1):
         key = str(key)
         self.counts[key] += int(amount)
         self.totals[key] += int(amount)
         self.last_seen[key] = _now()
+
+    def inc_symbol(self, symbol, key, amount=1):
+        """Count per-symbol pipeline progress without changing strategy decisions."""
+        if not symbol:
+            return
+        self.by_symbol[str(symbol)][str(key)] += int(amount)
 
     @staticmethod
     def candidate_id(signal):
@@ -46,6 +53,8 @@ class SignalDiagnostics:
             "totals": dict(sorted(self.totals.items())),
             "last_seen": dict(self.last_seen),
             "recent_rejections": list(self.rejections),
+            "per_symbol": {symbol: dict(sorted(counts.items()))
+                           for symbol, counts in sorted(self.by_symbol.items())},
         }
 
     def snapshot(self):
