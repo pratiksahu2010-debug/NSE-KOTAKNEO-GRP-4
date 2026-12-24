@@ -127,5 +127,6 @@ def test_squeeze_release_uses_previous_bar_without_deprecated_fillna_warning():
 
     assert not [warning for warning in caught if issubclass(warning.category, FutureWarning)]
     expected = result["bb_width_expanding"] & result["bb_squeeze"].shift(1).eq(True)
+    expected.name = "bb_squeeze_release"
     pd.testing.assert_series_equal(result["bb_squeeze_release"], expected)
     assert result["bb_squeeze_release"].dtype == bool
