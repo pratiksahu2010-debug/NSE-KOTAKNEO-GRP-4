@@ -4,6 +4,9 @@ on:
   push:
     branches:
       - diagnose/kotak-live-session
+  pull_request:
+    branches:
+      - main
 
 permissions:
   contents: read
