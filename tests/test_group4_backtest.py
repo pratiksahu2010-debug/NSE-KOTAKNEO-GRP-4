@@ -52,3 +52,31 @@ def test_backtest_handles_put_direction_symmetrically():
     result = simulate_horizons(_signal("SHORT"), future)
     assert result["r_30m"] == pytest.approx(2.0)
     assert result["exit_30m"] == "target2"
+
+
+
+def test_backtest_enters_at_next_bar_open_and_recomputes_actual_fill_risk():
+    future = _future(open_=99.8, high=101.2, low=99.5, close=101.0)
+    result = simulate_horizons(_signal(), future)
+    assert result["entry_price"] == pytest.approx(99.8)
+    assert result["signal_close"] == pytest.approx(100.0)
+    assert result["r_30m"] == pytest.approx(1.5)
+
+
+@pytest.mark.parametrize(
+    "open_, reason",
+    [
+        (98.5, "next_open_at_or_through_stop"),
+        (102.5, "next_open_at_or_beyond_t2"),
+        (100.5, "next_open_reward_risk_below_2"),
+    ],
+)
+def test_backtest_skips_next_open_that_invalidates_published_trade(open_, reason):
+    result = simulate_horizons(_signal(), _future(open_=open_))
+    assert result["entry_skipped"] is True
+    assert result["skip_reason"] == reason
+
+
+def test_backtest_rejects_negative_cost_assumption():
+    with pytest.raises(ValueError, match="cost_bps"):
+        simulate_horizons(_signal(), _future(), cost_bps=-1)
