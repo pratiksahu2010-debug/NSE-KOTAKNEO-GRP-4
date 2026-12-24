@@ -196,23 +196,62 @@ def _telegram_status(**values):
     update_runtime(telegram={**(runtime_snapshot().get("telegram") or {}), **values})
 
 
-async def _backfill_symbol(history, symbol, instrument, sleep_fn=None):
-    """Retry the same symbol after a broker cooldown without losing prior backfill progress."""
+def _is_transient_history_error(exc):
+    """Recognize transport interruptions without retrying broker/data/business errors."""
+    seen = set()
+    parts = []
+    current = exc
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        parts.append(type(current).__name__.lower())
+        parts.append(str(current).lower())
+        current = current.__cause__ or current.__context__
+    text = " ".join(parts)
+    transient_names = (
+        "connectionterminated", "connectionreseterror", "connectionabortederror",
+        "brokenpipeerror", "timeout", "timeoutexception", "connecterror",
+        "remoteprotocolerror", "temporarily unavailable", "server disconnected",
+        "connection lost", "connection closed", "network is unreachable",
+    )
+    return any(token in text for token in transient_names)
+
+
+async def _backfill_symbol(history, symbol, instrument, sleep_fn=None,
+                           max_transport_attempts=3):
+    """Retry transient transport failures for this symbol; preserve strict completeness."""
     sleep = sleep_fn or asyncio.sleep
-    attempts = 0
+    transport_attempt = 0
+    rate_limit_attempt = 0
     while True:
         try:
             return await asyncio.to_thread(history.backfill, symbol, instrument)
         except Exception as exc:
             limited = find_rate_limit(exc)
-            if not limited:
+            if limited:
+                rate_limit_attempt += 1
+                delay = max(1.0, limited.remaining + 1.0)
+                log.warning(
+                    "Kotak history rate limit for %s; preserving completed symbols and retrying "
+                    "after %.0fs (attempt=%d)", symbol, delay, rate_limit_attempt,
+                )
+                await sleep(delay)
+                continue
+            if not _is_transient_history_error(exc):
                 raise
-            attempts += 1
-            delay = max(1.0, limited.remaining + 1.0)
+            transport_attempt += 1
+            if transport_attempt >= max(1, int(max_transport_attempts)):
+                log.error(
+                    "Kotak historical transport failed for %s after %d attempts; "
+                    "strict universe gate will reject incomplete history",
+                    symbol, transport_attempt,
+                )
+                raise
+            delay = min(8.0, 2.0 ** (transport_attempt - 1))
             log.warning(
-                "Kotak history rate limit for %s; preserving completed symbols and retrying this symbol "
-                "after %.0fs (attempt=%d)",
-                symbol, delay, attempts,
+                "Transient Kotak history transport failure for %s; retrying same symbol "
+                "after %.1fs (attempt=%d/%d): %s",
+                symbol, delay, transport_attempt + 1, max_transport_attempts,
+                _redact_runtime_error(exc),
             )
             await sleep(delay)
 
