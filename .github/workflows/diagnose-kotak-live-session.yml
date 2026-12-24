@@ -78,6 +78,7 @@ jobs:
               "market": (r.get("market") or {}).get("session_state"),
               "scanner_state": s.get("state"),
               "startup_stage": s.get("startup_stage"),
+              "backfill_state": (d.get("historical_backfill") or {}).get("state"),
               "broker_session_ok": (checks.get("kotak_session") or {}).get("ok"),
               "database_ok": (checks.get("database") or {}).get("ok"),
               "tick_state": (ws.get("tick_reception") or {}).get("state"),
@@ -95,7 +96,12 @@ jobs:
           }
           print(json.dumps(values, separators=(",", ":")))
           ready = (
-              values["broker_session_ok"] is True
+              values["healthy"] is True
+              and values["status"] == "healthy"
+              and values["scanner_state"] == "scanning"
+              and values["startup_stage"] == "strategy_running"
+              and values["backfill_state"] == "complete"
+              and values["broker_session_ok"] is True
               and values["database_ok"] is True
               and values["tick_state"] == "fresh"
               and int(values["first_tick_count"] or 0) > 0
