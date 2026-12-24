@@ -18,6 +18,14 @@ from bot.indicators import add_indicators
 HORIZONS = (6, 9, 12)  # 30, 45 and 60 minutes on completed 5-minute bars.
 
 
+def _is_contiguous_same_session(window, expected_bars):
+    """Require real, consecutive 5-minute bars from one trading date."""
+    if len(window) != expected_bars or not isinstance(window.index, pd.DatetimeIndex):
+        return False
+    if window.index.has_duplicates or window.index.normalize().nunique() != 1:
+        return False
+    return bool((window.index.to_series().diff().dropna() == pd.Timedelta(minutes=5)).all())
+
 def simulate_horizons(signal, future_bars, cost_bps=0.0):
     """Simulate stop-first exits and fixed-horizon closes in underlying R units.
 
@@ -50,7 +58,9 @@ def simulate_horizons(signal, future_bars, cost_bps=0.0):
     result = {"entry_price": entry, "signal_close": signal_entry, "entry_skipped": False}
     for bars in HORIZONS:
         window = future_bars.iloc[:bars]
-        if len(window) < bars:
+        # Never count missing candles or a session/date boundary as elapsed
+        # intraday holding time. An incomplete horizon is unavailable.
+        if not _is_contiguous_same_session(window, bars):
             continue
         exit_reason = "time_exit"
         exit_price = float(window.iloc[-1].close)
@@ -151,6 +161,9 @@ def run_backtest(csv_path, symbol, output_path=None, cost_bps=0.0):
                     risk <= 0 or reward / risk < 2.0):
                 continue
             future = raw.iloc[index + 1:index + 13]
+            # The first executable bar must immediately follow the signal bar.
+            if future.empty or future.index[0] != stamp + pd.Timedelta(minutes=5):
+                continue
             outcome = simulate_horizons(signal, future, cost_bps=cost_bps)
             if outcome.get("entry_skipped"):
                 continue
