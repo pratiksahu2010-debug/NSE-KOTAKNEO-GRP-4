@@ -176,6 +176,15 @@ class _Group4Base:
             try:
                 if row.get("symbol") != symbol or row.get("status") not in self.allowed_states:
                     continue
+                # Setups are intraday state, not multi-session predictions. A
+                # prior-session breakout must never be revived just because its
+                # historical candle remains in the warm-up frame.
+                breakout_stamp = pd.Timestamp(row.get("breakout_at"))
+                if breakout_stamp.tzinfo is None and isinstance(df.index, pd.DatetimeIndex):
+                    breakout_stamp = breakout_stamp.tz_localize(df.index.tz or "Asia/Kolkata")
+                if (not isinstance(df.index, pd.DatetimeIndex) or df.empty
+                        or breakout_stamp.date() != df.index[-1].date()):
+                    continue
                 if str(row.get("breakout_at")) not in known:
                     continue
                 numeric = [float(row[k]) for k in ("level", "breakout_extreme")]

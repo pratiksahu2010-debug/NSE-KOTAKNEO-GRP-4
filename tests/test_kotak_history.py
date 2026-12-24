@@ -143,3 +143,51 @@ def test_index_history_uses_exact_kotak_index_name(underlying, expected):
         "instrument_type": "INDEX",
         "underlying": underlying,
     })
+
+
+
+def test_backfill_retries_transient_connection_termination_for_same_symbol():
+    class History:
+        calls = 0
+
+        def backfill(self, symbol, instrument):
+            self.calls += 1
+            if self.calls < 3:
+                raise RuntimeError("<ConnectionTerminated error_code:0>")
+            return "intraday", "daily"
+
+    delays = []
+
+    async def fake_sleep(delay):
+        delays.append(delay)
+
+    history = History()
+    result = asyncio.run(_backfill_symbol(
+        history, "NSE:COFORGE-EQ",
+        {"exchange_segment": "nse_cm", "security_id": "11543"},
+        sleep_fn=fake_sleep,
+    ))
+    assert result == ("intraday", "daily")
+    assert history.calls == 3
+    assert delays == [1.0, 2.0]
+
+
+def test_backfill_does_not_retry_non_transport_errors():
+    class History:
+        calls = 0
+
+        def backfill(self, symbol, instrument):
+            self.calls += 1
+            raise RuntimeError("invalid historical candle response")
+
+    async def fake_sleep(delay):
+        pytest.fail("non-transport errors must not be retried")
+
+    history = History()
+    with pytest.raises(RuntimeError, match="invalid historical candle response"):
+        asyncio.run(_backfill_symbol(
+            history, "NSE:COFORGE-EQ",
+            {"exchange_segment": "nse_cm", "security_id": "11543"},
+            sleep_fn=fake_sleep,
+        ))
+    assert history.calls == 1
