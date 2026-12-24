@@ -11,7 +11,7 @@ IST = ZoneInfo("Asia/Kolkata")
 def test_candle_snapshot_reports_open_and_completed_bars_without_finalizing():
     builder = CandleBuilder(max_history=10)
     first = datetime(2026, 12, 24, 9, 15, 5, tzinfo=IST)
-    next_bucket = datetime(2026, 12, 24, 9, 20, 1, tzinfo=IST)
+    next_bucket = datetime(2026, 12, 24, 9, 20, 20, tzinfo=IST)
 
     assert builder.update("RELIANCE", first, 100.0, 1000) is None
     closed = builder.update("RELIANCE", next_bucket, 101.0, 1010)
