@@ -407,12 +407,17 @@ class KotakFeed:
             # asyncio.Queue stores queued items in a deque. Reading its current
             # entries here is observational only; queue mutation remains on the
             # scanner event loop. This exposes the age of the oldest pending tick.
-            queued_items = tuple(getattr(self.queue, "_queue", ()))
+            # asyncio.Queue is FIFO, and _queued_monotonic is assigned immediately
+            # before each enqueue. The head is therefore the oldest pending tick.
+            # Inspecting only the head keeps this hot-path metric O(1); copying and
+            # scanning the full queue here made every scanner loop more expensive
+            # precisely when the queue was under pressure.
+            queued_items = getattr(self.queue, "_queue", ())
+            oldest_item = queued_items[0] if queued_items else None
             now_mono = time.monotonic()
-            oldest_queued_at = min(
-                (item.get("_queued_monotonic") for item in queued_items
-                 if isinstance(item, dict) and item.get("_queued_monotonic") is not None),
-                default=None,
+            oldest_queued_at = (
+                oldest_item.get("_queued_monotonic")
+                if isinstance(oldest_item, dict) else None
             )
             oldest_queue_age = (max(0.0, now_mono - oldest_queued_at)
                                 if oldest_queued_at is not None else 0.0)
