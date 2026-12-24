@@ -1,0 +1,124 @@
+name: Kotak live-session diagnostic (no synthetic signals)
+
+on:
+  push:
+    branches:
+      - diagnose/kotak-live-session
+  pull_request:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: kotak-live-session-diagnostic
+  cancel-in-progress: false
+
+jobs:
+  wake-and-prove-live-path:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check NSE trading window
+        id: market
+        shell: bash
+        run: |
+          python - <<'PY' >> "$GITHUB_OUTPUT"
+          from datetime import datetime, time
+          from zoneinfo import ZoneInfo
+          now = datetime.now(ZoneInfo("Asia/Kolkata"))
+          allowed = now.weekday() < 5 and time(9, 15) <= now.time() <= time(15, 30)
+          print(f"allowed={'true' if allowed else 'false'}")
+          print(f"local_time={now.isoformat()}")
+          PY
+          echo "Market-window check: $(date -u +%FT%TZ)"
+      - name: Wake the exact Render web process
+        if: steps.market.outputs.allowed == 'true'
+        env:
+          BOT_URL: https://nse-kotakneo-grp-4.onrender.com
+        shell: bash
+        run: |
+          set -euo pipefail
+          for attempt in $(seq 1 12); do
+            code="$(curl --silent --show-error --connect-timeout 8 --max-time 30 \
+              --output /dev/null --write-out '%{http_code}' "$BOT_URL/ping" 2>/dev/null || true)"
+            echo "wake_attempt=$attempt http_status=${code:-no-response}"
+            if [ "$code" = "204" ]; then exit 0; fi
+            sleep 10
+          done
+          echo "Render /ping did not return HTTP 204" >&2
+          exit 1
+      - name: Verify real broker ticks, candles, engines and Telegram configuration
+        if: steps.market.outputs.allowed == 'true'
+        env:
+          BOT_URL: https://nse-kotakneo-grp-4.onrender.com
+        shell: bash
+        run: |
+          set -euo pipefail
+          report_file="$(mktemp)"
+          trap 'rm -f "$report_file"' EXIT
+          for attempt in $(seq 1 60); do
+            if curl --silent --show-error --fail --connect-timeout 8 --max-time 20 \
+              "$BOT_URL/health/report" -o "$report_file"; then
+              result="$(python - "$report_file" <<'PY'
+          import json, sys
+          with open(sys.argv[1], encoding="utf-8") as f:
+              r = json.load(f)
+          d = r.get("diagnostics") or {}
+          s = r.get("scanner") or {}
+          ws = d.get("websocket") or {}
+          candles = d.get("candles") or {}
+          engines = d.get("engines") or {}
+          tg = d.get("telegram") or {}
+          checks = r.get("checks") or {}
+          values = {
+              "healthy": r.get("healthy"),
+              "status": r.get("status"),
+              "market": (r.get("market") or {}).get("session_state"),
+              "scanner_state": s.get("state"),
+              "startup_stage": s.get("startup_stage"),
+              "broker_session_ok": (checks.get("kotak_session") or {}).get("ok"),
+              "database_ok": (checks.get("database") or {}).get("ok"),
+              "tick_state": (ws.get("tick_reception") or {}).get("state"),
+              "first_tick_count": (ws.get("first_tick") or {}).get("first_tick_count"),
+              "symbols_seen": s.get("symbols_seen"),
+              "backfill": (d.get("historical_backfill") or {}).get("state"),
+              "completed_candles": candles.get("completed"),
+              "engine_a_evaluations": engines.get("engine_a"),
+              "engine_b_evaluations": engines.get("engine_b"),
+              "telegram_state": tg.get("state"),
+              "telegram_config_ok": tg.get("config_ok"),
+              "telegram_delivery_error": tg.get("last_delivery_error_present"),
+              "outbox": tg.get("outbox"),
+              "issues": [x.get("code") for x in (r.get("issues") or [])],
+          }
+          print(json.dumps(values, separators=(",", ":")))
+          ready = (
+              values["broker_session_ok"] is True
+              and values["database_ok"] is True
+              and values["tick_state"] == "fresh"
+              and int(values["first_tick_count"] or 0) > 0
+              and int(values["completed_candles"] or 0) > 0
+              and (int(values["engine_a_evaluations"] or 0) + int(values["engine_b_evaluations"] or 0)) > 0
+              and values["telegram_config_ok"] is True
+              and values["telegram_delivery_error"] is False
+          )
+          print("READY" if ready else "WAIT")
+          PY
+              )"
+              echo "attempt=$attempt $result"
+              if [[ "$result" == *READY* ]]; then
+                echo "Verified genuine live-feed and scanner path. No synthetic signal or Telegram test message was sent."
+                exit 0
+              fi
+            else
+              echo "attempt=$attempt health_report=unavailable"
+            fi
+            sleep 10
+          done
+          echo "Live-session proof did not reach all required checks within 10 minutes." >&2
+          exit 1
+      - name: Skip outside NSE regular trading hours
+        if: steps.market.outputs.allowed != 'true'
+        run: echo "No broker wake-up attempted outside the NSE regular trading window."
