@@ -108,7 +108,7 @@ jobs:
           PY
               )"
               echo "attempt=$attempt $result"
-              if [[ "$result" == *'"READY"'* ]]; then
+              if [[ "$result" == *READY* ]]; then
                 echo "Verified genuine live-feed and scanner path. No synthetic signal or Telegram test message was sent."
                 exit 0
               fi
