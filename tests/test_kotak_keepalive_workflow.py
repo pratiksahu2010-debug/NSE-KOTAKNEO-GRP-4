@@ -34,7 +34,7 @@ def test_repository_has_no_keepalive_workflows_for_other_bots():
 def test_live_session_diagnostic_requires_fully_running_scanner():
     workflow = (WORKFLOWS / "diagnose-kotak-live-session.yml").read_text()
     assert 'values["healthy"] is True' in workflow
-    assert 'values["status"] == "healthy"' in workflow
+    assert 'values["status"] == "healthy_market_open"' in workflow
     assert 'values["scanner_state"] == "scanning"' in workflow
     assert 'values["startup_stage"] == "strategy_running"' in workflow
     assert 'values["backfill_state"] == "complete"' in workflow
