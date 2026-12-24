@@ -1026,9 +1026,11 @@ async def _scan(cfg, db):
                     rows = list(candles.history[symbol])
                     if len(rows) < 80:
                         diagnostics.inc("insufficient_candle_history")
+                        diagnostics.inc_symbol(symbol, "insufficient_candle_history")
                         continue
                     if symbol not in levels_by_symbol:
                         diagnostics.inc("missing_valid_levels")
+                        diagnostics.inc_symbol(symbol, "missing_valid_levels")
                         continue
                     frame = pd.DataFrame(rows).set_index("time")[
                         ["open", "high", "low", "close", "volume"]
@@ -1068,6 +1070,7 @@ async def _scan(cfg, db):
                     recent_indicators = frame.iloc[-2:][required_indicators]
                     if not all(math.isfinite(float(value)) for value in recent_indicators.to_numpy().ravel()):
                         diagnostics.inc("indicator_warmup_or_non_finite")
+                        diagnostics.inc_symbol(symbol, "indicator_warmup_or_non_finite")
                         continue
                     engine_a_before = {
                         key: copy.deepcopy(setup) for key, setup in engine_a.active.items()
@@ -1083,6 +1086,7 @@ async def _scan(cfg, db):
                         signal_a = None
                         engine_a.last_reasons = {"evaluation_error": 1}
                         diagnostics.inc("engine_a_evaluation_errors")
+                        diagnostics.inc_symbol(symbol, "engine_a_evaluation_errors")
                         log.exception("Engine 4A evaluation failed for %s", symbol)
                     diagnostics.inc("engine_a_evaluations")
                     diagnostics.inc_symbol(symbol, "engine_a_evaluations")
@@ -1090,6 +1094,7 @@ async def _scan(cfg, db):
                     if signal_a is None:
                         for reason, count in engine_a.last_reasons.items():
                             diagnostics.inc(f"engine_a_no_setup_reason_{reason}", count)
+                            diagnostics.inc_symbol(symbol, f"engine_a_no_setup_reason_{reason}", count)
                     engine_b_before = {
                         key: copy.deepcopy(setup) for key, setup in engine_b.active.items()
                         if key[0] == symbol
@@ -1104,6 +1109,7 @@ async def _scan(cfg, db):
                         signal_b = None
                         engine_b.last_reasons = {"evaluation_error": 1}
                         diagnostics.inc("engine_b_evaluation_errors")
+                        diagnostics.inc_symbol(symbol, "engine_b_evaluation_errors")
                         log.exception("Engine 4B evaluation failed for %s", symbol)
                     diagnostics.inc("engine_b_evaluations")
                     diagnostics.inc_symbol(symbol, "engine_b_evaluations")
@@ -1111,6 +1117,7 @@ async def _scan(cfg, db):
                     if signal_b is None:
                         for reason, count in engine_b.last_reasons.items():
                             diagnostics.inc(f"engine_b_no_setup_reason_{reason}", count)
+                            diagnostics.inc_symbol(symbol, f"engine_b_no_setup_reason_{reason}", count)
                     signals = (signal_a, signal_b)
                     for signal in signals:
                         if not signal:
@@ -1240,6 +1247,8 @@ async def _scan(cfg, db):
                             diagnostics.inc_symbol(cached_symbol, "candle_cache_persisted")
                     except Exception:
                         diagnostics.inc("candle_cache_batch_write_errors")
+                        for cached_symbol, _, _ in pending_candle_cache:
+                            diagnostics.inc_symbol(cached_symbol, "candle_cache_write_errors")
                         log.exception("Completed-candle cache batch persistence failed")
                         raise
             _flush_diagnostics_if_due()
