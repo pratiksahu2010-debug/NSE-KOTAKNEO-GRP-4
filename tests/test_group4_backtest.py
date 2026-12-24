@@ -80,3 +80,29 @@ def test_backtest_skips_next_open_that_invalidates_published_trade(open_, reason
 def test_backtest_rejects_negative_cost_assumption():
     with pytest.raises(ValueError, match="cost_bps"):
         simulate_horizons(_signal(), _future(), cost_bps=-1)
+
+
+def test_backtest_does_not_count_overnight_session_boundary_as_intraday_time():
+    future = _future()
+    future.index = list(future.index[:9]) + list(
+        pd.date_range("2026-12-02 09:15", periods=3, freq="5min", tz="Asia/Kolkata")
+    )
+    result = simulate_horizons(_signal(), future)
+    assert "r_30m" not in result
+    assert "r__45m" not in result
+    assert "r_60m" not in result
+
+
+def test_backtest_does_not_count_missing_five_minute_candles_as_elapsed_time():
+    future = _future().drop(_future().index[2])
+    result = simulate_horizons(_signal(), future)
+    assert "r_30m" not in result
+    assert "r_45m" not in result
+    assert "r_60m" not in result
+
+
+def test_backtest_keeps_valid_shorter_horizon_when_longer_window_is_incomplete():
+    future = _future().iloc[:6].copy()
+    result = simulate_horizons(_signal(), future)
+    assert "r_30m" in result
+    assert "r_45m" not in result
