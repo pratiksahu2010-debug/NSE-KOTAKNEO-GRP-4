@@ -1,3 +1,5 @@
+import warnings
+
 import numpy as np
 import pandas as pd
 
@@ -107,3 +109,23 @@ def test_bollinger_width_percentile_uses_trailing_window_only():
     second = add_indicators(changed_future)
     # Changing the final candle cannot alter the already-computed prior percentile.
     assert first["bb_width_percentile_100"].iloc[-2] == second["bb_width_percentile_100"].iloc[-2]
+
+
+
+def test_squeeze_release_uses_previous_bar_without_deprecated_fillna_warning():
+    index = pd.date_range("2026-11-02 09:15", periods=180, freq="5min", tz="Asia/Kolkata")
+    close = np.linspace(100.0, 112.0, len(index))
+    frame = pd.DataFrame({
+        "open": close - 0.2, "high": close + 0.5,
+        "low": close - 0.5, "close": close,
+        "volume": np.full(len(index), 1200.0),
+    }, index=index)
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always", FutureWarning)
+        result = add_indicators(frame)
+
+    assert not [warning for warning in caught if issubclass(warning.category, FutureWarning)]
+    expected = result["bb_width_expanding"] & result["bb_squeeze"].shift(1).eq(True)
+    pd.testing.assert_series_equal(result["bb_squeeze_release"], expected)
+    assert result["bb_squeeze_release"].dtype == bool
