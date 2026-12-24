@@ -24,18 +24,30 @@ def simulate_horizons(signal, future_bars, cost_bps=0.0):
     T2 is the single full-exit target for this comparison. T1/T3 are reported as
     path evidence only. If stop and T2 are both touched in one candle, stop wins.
     """
-    entry = float(signal["entry"])
+    signal_entry = float(signal["entry"])
     stop = float(signal["stop"])
     target = float(signal["t2"])
     direction = 1.0 if signal["direction"] == "LONG" else -1.0
+    if future_bars.empty or not pd.notna(future_bars.iloc[0].open):
+        return {"entry_skipped": True, "skip_reason": "no_next_bar_open"}
+    # A live alert is emitted after the signal candle closes. Filling at that
+    # already-known close is optimistic; use the next completed bar's open as
+    # a conservative, reproducible execution proxy instead.
+    entry = float(future_bars.iloc[0].open)
     risk = abs(entry - stop)
-    if risk <= 0 or not all(pd.notna(v) for v in (entry, stop, target)):
-        raise ValueError("signal must contain finite entry, stop and T2")
-    if direction * (entry - stop) <= 0 or direction * (target - entry) <= 0:
-        raise ValueError("signal stop/target are not on the correct side")
-    cost_r = entry * max(0.0, float(cost_bps)) / 10000.0 / risk
+    if not all(pd.notna(v) for v in (signal_entry, entry, stop, target)):
+        raise ValueError("signal and next-bar entry must contain finite prices")
+    if risk <= 0 or direction * (entry - stop) <= 0:
+        return {"entry_skipped": True, "skip_reason": "next_open_at_or_through_stop"}
+    if direction * (target - entry) <= 0:
+        return {"entry_skipped": True, "skip_reason": "next_open_at_or_beyond_t2"}
+    if abs(target - entry) / risk < 2.0:
+        return {"entry_skipped": True, "skip_reason": "next_open_reward_risk_below_2"}
+    if float(cost_bps) < 0:
+        raise ValueError("cost_bps must be non-negative")
+    cost_r = entry * float(cost_bps) / 10000.0 / risk
 
-    result = {}
+    result = {"entry_price": entry, "signal_close": signal_entry, "entry_skipped": False}
     for bars in HORIZONS:
         window = future_bars.iloc[:bars]
         if len(window) < bars:
@@ -140,11 +152,14 @@ def run_backtest(csv_path, symbol, output_path=None, cost_bps=0.0):
                 continue
             future = raw.iloc[index + 1:index + 13]
             outcome = simulate_horizons(signal, future, cost_bps=cost_bps)
+            if outcome.get("entry_skipped"):
+                continue
             record = {
                 "symbol": symbol, "engine": name, "direction": signal["direction"],
                 "signal_time": stamp.isoformat(), "score": signal["score"],
-                "entry": signal["entry"], "stop": signal["stop"],
-                "t1": signal["t1"], "t2": signal["t2"], "t3": signal["t3"],
+                "signal_close": signal["entry"], "entry": outcome["entry_price"],
+                "stop": signal["stop"], "t1": signal["t1"],
+                "t2": signal["t2"], "t3": signal["t3"],
             }
             record.update(outcome)
             records.append(record)
