@@ -248,7 +248,8 @@ class _Group4Base:
             rows.append((name, value, direction))
         return rows
 
-    def _common_score(self, df, direction, event_points, stop, rvol, levels, is_index=False):
+    def _common_score(self, df, direction, event_points, stop, rvol, levels, is_index=False,
+                      require_htf_alignment=False, min_adx=None):
         c, p = df.iloc[-1], df.iloc[-2]
         bull = direction == "LONG"
         di_ok = (c.plus_di > c.minus_di) if bull else (c.minus_di > c.plus_di)
@@ -299,6 +300,11 @@ class _Group4Base:
                       abs(next_level - float(c.close)) >= 2.2 * risk)
         htf_bias = _higher_timeframe_bias(df)
         htf_opposed = htf_bias in {"LONG", "SHORT"} and htf_bias != direction
+        htf_misaligned = require_htf_alignment and htf_bias != direction
+        adx_floor = 18.0 if min_adx is None else float(min_adx)
+        adx_below_minimum = require_htf_alignment and (
+            not _finite(c.adx14) or float(c.adx14) < adx_floor
+        )
 
         participation = 15 if rvol is not None and rvol >= 1.5 else 10 if rvol is not None and rvol >= 1.0 else 0
         adx_points = 6 if float(c.adx14) >= 18 and adx_rising else 4 if float(c.adx14) >= 14 else 0
@@ -329,8 +335,15 @@ class _Group4Base:
             blockers.append("weak_trigger_candle")
         if not room_clear:
             blockers.append("insufficient_or_unknown_target_room")
-        if htf_opposed:
-            blockers.append("opposed_completed_15m_trend")
+        if htf_misaligned:
+            if htf_bias is None:
+                blockers.append("missing_completed_15m_trend")
+            elif htf_bias == "NEUTRAL":
+                blockers.append("neutral_completed_15m_trend")
+            else:
+                blockers.append("opposed_completed_15m_trend")
+        if adx_below_minimum:
+            blockers.append("adx_below_minimum")
         if vwap_valid and not vwap_ok and not di_ok:
             blockers.append("vwap_and_di_opposition")
         score, parts = _score({
@@ -423,7 +436,8 @@ class BreakoutRetestContinuation(_Group4Base):
                 event_points = 30 if (s.breakout_rvol > 0 and s.retest_rvol < s.breakout_rvol) else 24
                 scoring_levels = _levels(df.iloc[:-1], levels)
                 score, parts, room_clear, blockers = self._common_score(
-                    df, s.direction, event_points, stop, rvol, scoring_levels, symbol.endswith("-INDEX"))
+                    df, s.direction, event_points, stop, rvol, scoring_levels,
+                    symbol.endswith("-INDEX"), require_htf_alignment=True, min_adx=18.0)
                 if blockers:
                     self.active.pop(key, None)
                     for blocker in blockers: note(blocker)
