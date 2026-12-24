@@ -97,7 +97,7 @@ jobs:
           print(json.dumps(values, separators=(",", ":")))
           ready = (
               values["healthy"] is True
-              and values["status"] == "healthy"
+              and values["status"] == "healthy_market_open"
               and values["scanner_state"] == "scanning"
               and values["startup_stage"] == "strategy_running"
               and values["backfill_state"] == "complete"
