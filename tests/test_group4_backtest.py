@@ -84,12 +84,12 @@ def test_backtest_rejects_negative_cost_assumption():
 
 def test_backtest_does_not_count_overnight_session_boundary_as_intraday_time():
     future = _future()
-    future.index = list(future.index[:9]) + list(
-        pd.date_range("2026-12-02 09:15", periods=3, freq="5min", tz="Asia/Kolkata")
+    future.index = list(future.index[:3]) + list(
+        pd.date_range("2026-12-02 09:15", periods=9, freq="5min", tz="Asia/Kolkata")
     )
     result = simulate_horizons(_signal(), future)
     assert "r_30m" not in result
-    assert "r__45m" not in result
+    assert "r_45m" not in result
     assert "r_60m" not in result
 
 
