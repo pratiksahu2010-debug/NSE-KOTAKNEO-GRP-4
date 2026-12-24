@@ -885,6 +885,7 @@ async def _scan(cfg, db):
                 update_runtime(strategy=diagnostics.published(), candles={
                     "completed": diagnostics.totals["completed_bars"],
                     "last_completed_at": diagnostics.last_seen.get("completed_bars"),
+                    "per_symbol": candles.snapshot(),
                 })
 
             reason = None
@@ -1010,6 +1011,7 @@ async def _scan(cfg, db):
                             diagnostics.inc("ticks_accumulated_in_open_candle")
                         continue
                     diagnostics.inc("completed_bars")
+                    diagnostics.inc_symbol(symbol, "completed_bars")
                     # Keep the persistent warm-up cache current across Render
                     # restarts; only completed bars are ever written.
                     pending_candle_cache.append((
@@ -1083,6 +1085,7 @@ async def _scan(cfg, db):
                         diagnostics.inc("engine_a_evaluation_errors")
                         log.exception("Engine 4A evaluation failed for %s", symbol)
                     diagnostics.inc("engine_a_evaluations")
+                    diagnostics.inc_symbol(symbol, "engine_a_evaluations")
                     diagnostics.inc("engine_a_no_setup" if signal_a is None else "engine_a_candidate")
                     if signal_a is None:
                         for reason, count in engine_a.last_reasons.items():
@@ -1103,6 +1106,7 @@ async def _scan(cfg, db):
                         diagnostics.inc("engine_b_evaluation_errors")
                         log.exception("Engine 4B evaluation failed for %s", symbol)
                     diagnostics.inc("engine_b_evaluations")
+                    diagnostics.inc_symbol(symbol, "engine_b_evaluations")
                     diagnostics.inc("engine_b_no_setup" if signal_b is None else "engine_b_candidate")
                     if signal_b is None:
                         for reason, count in engine_b.last_reasons.items():
@@ -1232,6 +1236,8 @@ async def _scan(cfg, db):
                         await asyncio.to_thread(db.save_market_candles_batch, pending_candle_cache)
                         diagnostics.inc("candle_cache_batch_writes")
                         diagnostics.inc("candle_cache_bars_batched", len(pending_candle_cache))
+                        for cached_symbol, _, _ in pending_candle_cache:
+                            diagnostics.inc_symbol(cached_symbol, "candle_cache_persisted")
                     except Exception:
                         diagnostics.inc("candle_cache_batch_write_errors")
                         log.exception("Completed-candle cache batch persistence failed")
