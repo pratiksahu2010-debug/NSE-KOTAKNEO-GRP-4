@@ -47,6 +47,9 @@ class CandleBuilder:
             rows[row["time"]] = row
         for stamp in sorted(rows):
             self.history[symbol].append(rows[stamp])
+        if rows:
+            latest_stamp = max(rows)
+            self.last_completed_epoch[symbol] = latest_stamp.timestamp()
 
     def reset_live_state(self, symbols=None):
         """Discard in-progress bars and cumulative-volume baselines after a feed gap."""
@@ -109,7 +112,7 @@ class CandleBuilder:
             if closed.pop("_partial", False) or gap_seconds > 300:
                 return None
             self.history[symbol].append(closed)
-            self.last_completed_epoch[symbol] = self._epoch(closed["time"])
+            self.last_completed_epoch[symbol] = closed["time"].timestamp()
             return closed
 
         current["high"] = max(current["high"], price)
