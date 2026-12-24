@@ -56,6 +56,12 @@ def test_tod_rvol_requires_five_prior_sessions():
 
 def test_engine_4a_confirms_retest_then_separate_continuation():
     frame = market_frame()
+    # Supply a genuinely rising completed 15m context for the strict 4A gate.
+    trend = np.linspace(95.0, 102.0, len(frame))
+    frame.loc[:, "close"] = trend
+    frame.loc[:, "open"] = trend - 0.1
+    frame.loc[:, "high"] = trend + 0.4
+    frame.loc[:, "low"] = trend - 0.4
     frame.iloc[-2, frame.columns.get_loc("volume")] = 80.0
     frame.iloc[-1, frame.columns.get_loc("volume")] = 200.0
     frame.iloc[-1, frame.columns.get_loc("open")] = 101.2
@@ -479,3 +485,39 @@ def test_restore_rejects_previous_session_setup_even_when_candle_is_retained():
     engine = BreakoutRetestContinuation(max_setup_bars=8)
     assert engine.restore_symbol_state("TEST", frame, [asdict(setup)]) == 0
     assert engine.export_symbol_state("TEST") == []
+
+
+def test_engine_4a_requires_directionally_aligned_completed_15m_trend():
+    frame = market_frame()
+    engine = BreakoutRetestContinuation()
+    _, _, _, blockers = engine._common_score(
+        frame, "LONG", 24, 99.0, 1.8, {"PWH": 120.0},
+        require_htf_alignment=True, min_adx=18.0,
+    )
+    assert "neutral_completed_15m_trend" in blockers
+
+    short_history = market_frame(days=1)
+    _, _, _, missing_blockers = engine._common_score(
+        short_history, "LONG", 24, 99.0, 1.8, {"PWH": 120.0},
+        require_htf_alignment=True, min_adx=18.0,
+    )
+    assert "missing_completed_15m_trend" in missing_blockers
+
+
+def test_engine_4a_requires_minimum_adx_18_even_when_15m_trend_aligns():
+    frame = market_frame()
+    trend = np.linspace(95.0, 102.0, len(frame))
+    frame.loc[:, "close"] = trend
+    frame.loc[:, "open"] = trend - 0.1
+    frame.loc[:, "high"] = trend + 0.4
+    frame.loc[:, "low"] = trend - 0.4
+    frame.iloc[-1, frame.columns.get_loc("adx14")] = 17.9
+    frame.iloc[-2, frame.columns.get_loc("adx14")] = 17.0
+
+    engine = BreakoutRetestContinuation()
+    _, _, _, blockers = engine._common_score(
+        frame, "LONG", 24, 99.0, 1.8, {"PWH": 120.0},
+        require_htf_alignment=True, min_adx=18.0,
+    )
+    assert "adx_below_minimum" in blockers
+    assert not any(reason.endswith("15m_trend") for reason in blockers)
