@@ -95,7 +95,9 @@ def add_indicators(df):
             raw=True)
     x["bb_width_expanding"] = x["bb_width"] > x["bb_width"].shift(1)
     x["bb_squeeze"] = x["bb_width_percentile_100"] <= 20.0
-    x["bb_squeeze_release"] = x["bb_width_expanding"] & x["bb_squeeze"].shift(1).fillna(False)
+    # eq(True) preserves the prior-bar boolean semantics and treats the initial
+    # missing shifted value as False without deprecated object downcasting.
+    x["bb_squeeze_release"] = x["bb_width_expanding"] & x["bb_squeeze"].shift(1).eq(True)
     x["atr14_expanding"] = x["atr14"] > x["atr14"].shift(2)
 
     candle_range = (x.high - x.low).replace(0, np.nan)
