@@ -463,3 +463,19 @@ def test_completed_15m_bias_detects_direction_without_partial_bucket():
     frame.loc[:, "high"] = falling + 0.2
     frame.loc[:, "low"] = falling - 0.2
     assert _higher_timeframe_bias(frame) == "SHORT"
+
+
+
+def test_restore_rejects_previous_session_setup_even_when_candle_is_retained():
+    frame = market_frame(days=2)
+    prior_session = frame.index[74]
+    current_session = frame.index[-1]
+    assert prior_session.date() != current_session.date()
+    setup = Group4Setup(
+        symbol="TEST", direction="LONG", level_name="PDH", level=100.0,
+        breakout_at=str(prior_session), breakout_extreme=101.0,
+        status="WAIT_RETEST", event_id="previous-session-event",
+    )
+    engine = BreakoutRetestContinuation(max_setup_bars=8)
+    assert engine.restore_symbol_state("TEST", frame, [asdict(setup)]) == 0
+    assert engine.export_symbol_state("TEST") == []
