@@ -246,3 +246,26 @@ def test_queue_full_releases_pending_slot_and_records_drop():
         feed._release_pending()
 
     asyncio.run(scenario())
+
+
+
+def test_feed_metrics_read_oldest_queue_item_without_scanning_backlog():
+    from collections import deque
+
+    class HeadOnlyDeque(deque):
+        def __iter__(self):
+            raise AssertionError("metrics must not scan or copy the full queue")
+
+    queue = asyncio.Queue(maxsize=30000)
+    feed = KotakFeed(object(), [], queue)
+    now = time.monotonic()
+    queue._queue = HeadOnlyDeque([
+        {"symbol": "oldest", "_queued_monotonic": now - 7.0},
+        *({"symbol": str(index), "_queued_monotonic": now - 6.0}
+          for index in range(25000)),
+    ])
+
+    metrics = feed.metrics()
+
+    assert metrics["queue_size"] == 25001
+    assert metrics["oldest_queue_age_seconds"] >= 6.9
