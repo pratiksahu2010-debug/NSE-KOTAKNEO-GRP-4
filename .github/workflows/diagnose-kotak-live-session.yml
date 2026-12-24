@@ -78,6 +78,10 @@ jobs:
               "market": (r.get("market") or {}).get("session_state"),
               "scanner_state": s.get("state"),
               "startup_stage": s.get("startup_stage"),
+              "scanner_ready": s.get("ready"),
+              "queue_size": ws.get("queue_size"),
+              "oldest_queue_age_seconds": ws.get("oldest_queue_age_seconds"),
+              "dropped_ticks": ws.get("dropped_ticks"),
               "backfill_state": (d.get("historical_backfill") or {}).get("state"),
               "broker_session_ok": (checks.get("kotak_session") or {}).get("ok"),
               "database_ok": (checks.get("database") or {}).get("ok"),
@@ -100,6 +104,7 @@ jobs:
               and values["status"] == "healthy_market_open"
               and values["scanner_state"] == "scanning"
               and values["startup_stage"] == "strategy_running"
+              and values["scanner_ready"] is True
               and values["backfill_state"] == "complete"
               and values["broker_session_ok"] is True
               and values["database_ok"] is True
